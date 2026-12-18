@@ -102,7 +102,9 @@ function createVstSlotNodeGroup(ctx: AudioContext, plugin: VstPluginInstance): A
   if (plugin.type === 'tube_saturator') {
     const driveNode = ctx.createGain();
     const shaper = ctx.createWaveShaper();
-    shaper.oversample = '2x';
+    shaper.oversample = 'none';
+    // Static warm asymmetric curve so dragging Drive never reallocates or clicks
+    shaper.curve = makeTubeCurve(7.5);
     const toneLpf = ctx.createBiquadFilter();
     toneLpf.type = 'lowpass';
     const trimNode = ctx.createGain();
@@ -114,16 +116,11 @@ function createVstSlotNodeGroup(ctx: AudioContext, plugin: VstPluginInstance): A
     trimNode.connect(wetGain);
     disposables.push(driveNode, shaper, toneLpf, trimNode);
 
-    let lastDrive = -1;
     updateFn = (p, active) => {
       const now = ctx.currentTime;
       const mix = active ? (p.mix ?? 45) / 100 : 0;
       const drive = p.drive ?? 5.5;
-      if (Math.abs(drive - lastDrive) > 0.2) {
-        shaper.curve = makeTubeCurve(drive);
-        lastDrive = drive;
-      }
-      driveNode.gain.setTargetAtTime(dbToGain(drive * 0.4), now, 0.02);
+      driveNode.gain.setTargetAtTime(dbToGain((drive - 3) * 0.65), now, 0.02);
       toneLpf.frequency.setTargetAtTime(p.tone ?? 12500, now, 0.02);
       trimNode.gain.setTargetAtTime(dbToGain(p.output ?? -1.5), now, 0.02);
       dryGain.gain.setTargetAtTime(1 - mix, now, 0.02);
@@ -375,14 +372,18 @@ export class WinAudioDspEngine {
   private usingStreamDest = false;
 
   // Reusable typed arrays for zero-GC 60fps metering
-  private preFreqData = new Uint8Array(2048);
-  private postFreqData = new Uint8Array(2048);
-  private leftTimeData = new Float32Array(1024);
-  private rightTimeData = new Float32Array(1024);
+  private preFreqData = new Uint8Array(1024);
+  private postFreqData = new Uint8Array(1024);
+  private leftTimeData = new Float32Array(512);
+  private rightTimeData = new Float32Array(512);
   private leftHoldDb = -72;
   private rightHoldDb = -72;
   private holdResetCounter = 0;
   private clippedFlag = false;
+
+  // Low-latency & click-prevention caches
+  private lowLatencyMode = true;
+  private lastClipCurveKey = '';
 
   // Cached DSP parameters
   private eqBypassed = false;
@@ -409,6 +410,16 @@ export class WinAudioDspEngine {
     swapChannels: false,
     selectedDeviceId: 'default',
   };
+
+  public getLowLatencyMode(): boolean {
+    return this.lowLatencyMode;
+  }
+
+  public setLowLatencyMode(enabled: boolean): void {
+    this.lowLatencyMode = enabled;
+    if (!this.initialized || !this.ctx) return;
+    this.softClipperNode.oversample = enabled ? 'none' : '2x';
+  }
 
   public getIsInitialized(): boolean {
     return this.initialized;
@@ -442,11 +453,11 @@ export class WinAudioDspEngine {
 
     this.preampNode = this.ctx.createGain();
     this.preAnalyser = this.ctx.createAnalyser();
-    this.preAnalyser.fftSize = 4096;
+    this.preAnalyser.fftSize = 2048;
     this.preAnalyser.smoothingTimeConstant = 0.78;
     this.preFreqData = new Uint8Array(this.preAnalyser.frequencyBinCount);
 
-    // 15-Band Peaking EQ Filters
+    // 30-Band Peaking EQ Filters
     this.eqFilters = EQ_FREQUENCIES.map((freq) => {
       const filter = this.ctx!.createBiquadFilter();
       filter.type = 'peaking';
@@ -474,21 +485,21 @@ export class WinAudioDspEngine {
     this.limiterDriveNode = this.ctx.createGain();
     this.compressorNode = this.ctx.createDynamicsCompressor();
     this.softClipperNode = this.ctx.createWaveShaper();
-    this.softClipperNode.oversample = '2x';
+    this.softClipperNode.oversample = this.lowLatencyMode ? 'none' : '2x';
     this.ceilingNode = this.ctx.createGain();
 
     // Master Output & Analysers
     this.masterGainNode = this.ctx.createGain();
     this.postAnalyser = this.ctx.createAnalyser();
-    this.postAnalyser.fftSize = 4096;
+    this.postAnalyser.fftSize = 2048;
     this.postAnalyser.smoothingTimeConstant = 0.78;
     this.postFreqData = new Uint8Array(this.postAnalyser.frequencyBinCount);
 
     this.meterSplitter = this.ctx.createChannelSplitter(2);
     this.leftMeterAnalyser = this.ctx.createAnalyser();
-    this.leftMeterAnalyser.fftSize = 1024;
+    this.leftMeterAnalyser.fftSize = 512;
     this.rightMeterAnalyser = this.ctx.createAnalyser();
-    this.rightMeterAnalyser.fftSize = 1024;
+    this.rightMeterAnalyser.fftSize = 512;
 
     // Connect chain: sourceGain -> preampNode -> preAnalyser -> eqFilters[0..14]
     this.sourceGain.connect(this.preampNode);
@@ -628,13 +639,21 @@ export class WinAudioDspEngine {
       this.compressorNode.ratio.setTargetAtTime(settings.ratio, now, 0.015);
       this.compressorNode.attack.setTargetAtTime(settings.attack / 1000, now, 0.015);
       this.compressorNode.release.setTargetAtTime(settings.release / 1000, now, 0.015);
-      this.softClipperNode.curve = makeSoftClipCurve(settings.softClip, settings.ceiling);
+
+      const curveKey = `${settings.softClip}-${settings.ceiling.toFixed(2)}`;
+      if (curveKey !== this.lastClipCurveKey) {
+        this.softClipperNode.curve = makeSoftClipCurve(settings.softClip, settings.ceiling);
+        this.lastClipCurveKey = curveKey;
+      }
       this.ceilingNode.gain.setTargetAtTime(dbToGain(settings.ceiling), now, 0.015);
     } else {
       this.limiterDriveNode.gain.setTargetAtTime(1, now, 0.02);
       this.compressorNode.threshold.setTargetAtTime(0, now, 0.02);
       this.compressorNode.ratio.setTargetAtTime(1, now, 0.02);
-      this.softClipperNode.curve = null;
+      if (this.lastClipCurveKey !== 'bypass') {
+        this.softClipperNode.curve = null;
+        this.lastClipCurveKey = 'bypass';
+      }
       this.ceilingNode.gain.setTargetAtTime(1, now, 0.02);
     }
   }

@@ -22,16 +22,30 @@ function grToMeterPct(grDb: number): number {
 
 export const DspLimiterRack: React.FC<DspLimiterRackProps> = ({ settings, onChange }) => {
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(() => dspEngine.getTelemetry());
+  const [lowLatency, setLowLatency] = useState<boolean>(() => dspEngine.getLowLatencyMode());
   const rafRef = useRef<number>(0);
+  const lastUiSyncRef = useRef<number>(0);
 
   useEffect(() => {
-    const tick = () => {
-      setTelemetry(dspEngine.getTelemetry());
+    const tick = (ts: number) => {
+      // Update React UI at ~20fps (50ms) to avoid main-thread React churn while keeping meters responsive
+      if (ts - lastUiSyncRef.current >= 48) {
+        lastUiSyncRef.current = ts;
+        if (dspEngine.getIsPlaying() || dspEngine.getIsInitialized()) {
+          setTelemetry(dspEngine.getTelemetry());
+        }
+      }
       rafRef.current = requestAnimationFrame(tick);
     };
     rafRef.current = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafRef.current);
   }, []);
+
+  const toggleLowLatency = () => {
+    const next = !lowLatency;
+    setLowLatency(next);
+    dspEngine.setLowLatencyMode(next);
+  };
 
   const update = <K extends keyof LimiterSettings>(key: K, val: LimiterSettings[K]) => {
     onChange({ ...settings, [key]: val });
@@ -330,10 +344,24 @@ export const DspLimiterRack: React.FC<DspLimiterRackProps> = ({ settings, onChan
         </div>
       </div>
 
-      {/* Hardware Engine Clock & Latency Footer */}
-      <div className="mt-auto pt-2 border-t border-[#1C2230] flex items-center justify-between font-mono text-[11px] tabular-nums text-slate-500">
+      {/* Hardware Engine Clock & Low-Latency Footer */}
+      <div className="mt-auto pt-2 border-t border-[#1C2230] flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums text-slate-400">
         <span>{(telemetry.sampleRate / 1000).toFixed(1)} kHz</span>
-        <span>Latensi {telemetry.latencyMs > 0 ? `${telemetry.latencyMs} ms` : 'Standby'}</span>
+        <button
+          type="button"
+          onClick={toggleLowLatency}
+          title="Alihkan antara Mode Ultra-Low Latency (0ms oversample) dan Oversample 2x"
+          className={`rounded border px-1.5 py-0.5 text-[10px] transition-colors ${
+            lowLatency
+              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+              : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+          }`}
+        >
+          {lowLatency ? 'Low-Latency' : '2x Oversample'}
+        </button>
+        <span className="text-slate-300">
+          {telemetry.latencyMs > 0 ? `${telemetry.latencyMs} ms` : 'Standby'}
+        </span>
       </div>
     </aside>
   );

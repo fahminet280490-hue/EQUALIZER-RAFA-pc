@@ -18,6 +18,7 @@ namespace WinAudioEQ15
         private readonly DispatcherTimer _meterTimer = new() { Interval = TimeSpan.FromMilliseconds(40) };
 
         private IWavePlayer? _output;
+        private WasapiLoopbackCapture? _capture;
         private WaveStream? _audioReader;
         private Eq15DspProvider? _dsp;
         private string? _selectedDeviceId;
@@ -112,7 +113,8 @@ namespace WinAudioEQ15
             SyncAllParamsToDsp();
 
             var device = _deviceService.GetDeviceById(_selectedDeviceId);
-            _output = new WasapiOut(device, AudioClientShareMode.Shared, false, 40);
+            // Event-driven WASAPI shared mode with 12ms latency prevents jitter & crackling
+            _output = new WasapiOut(device, AudioClientShareMode.Shared, true, 12);
             _output.Init(_dsp);
             _output.Play();
             BtnEngineToggle.Content = "Hentikan Audio";
@@ -127,16 +129,28 @@ namespace WinAudioEQ15
                 return;
             }
 
-            // Capture live Windows loopback audio and route through EQ-15 + Limiter
-            var capture = new WasapiLoopbackCapture();
-            var buffered = new BufferedWaveProvider(capture.WaveFormat) { DiscardOnBufferOverflow = true };
-            capture.DataAvailable += (_, args) => buffered.AddSamples(args.Buffer, 0, args.BytesRecorded);
-            capture.StartRecording();
+            // Capture live Windows loopback audio with bounded ultra-low-latency buffer
+            _capture = new WasapiLoopbackCapture();
+            var buffered = new BufferedWaveProvider(_capture.WaveFormat)
+            {
+                BufferDuration = TimeSpan.FromMilliseconds(120),
+                DiscardOnBufferOverflow = true
+            };
+            _capture.DataAvailable += (_, args) =>
+            {
+                // Trim stale audio if buffer drifts > 28ms to keep latency consistently tiny
+                if (buffered.BufferedDuration.TotalMilliseconds > 28)
+                {
+                    buffered.ClearBuffer();
+                }
+                buffered.AddSamples(args.Buffer, 0, args.BytesRecorded);
+            };
+            _capture.StartRecording();
 
             _dsp = new Eq15DspProvider(buffered.ToSampleProvider());
             SyncAllParamsToDsp();
             var device = _deviceService.GetDeviceById(_selectedDeviceId);
-            _output = new WasapiOut(device, AudioClientShareMode.Shared, false, 40);
+            _output = new WasapiOut(device, AudioClientShareMode.Shared, true, 12);
             _output.Init(_dsp);
             _output.Play();
             BtnEngineToggle.Content = "Hentikan Audio";
@@ -198,6 +212,9 @@ namespace WinAudioEQ15
 
         private void CleanupAudio()
         {
+            _capture?.StopRecording();
+            _capture?.Dispose();
+            _capture = null;
             _output?.Stop();
             _output?.Dispose();
             _output = null;

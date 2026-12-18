@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using NAudio.Dsp;
 using NAudio.Wave;
 
@@ -27,7 +28,7 @@ namespace WinAudioEQ15.Audio
         private readonly BiQuadFilter[] _leftFilters = new BiQuadFilter[30];
         private readonly BiQuadFilter[] _rightFilters = new BiQuadFilter[30];
         private readonly float[] _bandGainsDb = new float[30];
-        private readonly object _dspLock = new();
+        private readonly object _paramLock = new();
 
         private float _preampDb = 0f;
         private float _qFactor = 4.0f;
@@ -38,7 +39,11 @@ namespace WinAudioEQ15.Audio
         private float _tubeDriveDb = 0f;
         private float _tubeMix = 0f;
 
+        // Smoothed per-sample states to eliminate zipper noise / clicks on slider movement
+        private float _smoothPreampLin = 1.0f;
+        private float _smoothTubeMix = 0.0f;
         private float _limiterEnvelope = 1.0f;
+
         public LimiterConfig Limiter { get; } = new();
 
         // Telemetry for UI Meters
@@ -51,41 +56,54 @@ namespace WinAudioEQ15.Audio
         public Eq15DspProvider(ISampleProvider source)
         {
             _source = source ?? throw new ArgumentNullException(nameof(source));
-            RebuildFilters();
+            int sr = WaveFormat.SampleRate;
+            for (int i = 0; i < 30; i++)
+            {
+                _leftFilters[i] = BiQuadFilter.PeakingEQ(sr, IsoFrequencies[i], _qFactor, 0f);
+                _rightFilters[i] = BiQuadFilter.PeakingEQ(sr, IsoFrequencies[i], _qFactor, 0f);
+            }
         }
 
         public void SetBandGain(int index, float gainDb)
         {
             if (index < 0 || index >= 30) return;
-            lock (_dspLock)
+            lock (_paramLock)
             {
                 _bandGainsDb[index] = Math.Clamp(gainDb, -15f, 15f);
-                UpdateFilterAt(index);
+                // Update coefficients in-place so filter state (x1,x2,y1,y2) is preserved with zero clicks
+                int sr = WaveFormat.SampleRate;
+                _leftFilters[index].SetPeakingEq(sr, IsoFrequencies[index], _qFactor, _bandGainsDb[index]);
+                _rightFilters[index].SetPeakingEq(sr, IsoFrequencies[index], _qFactor, _bandGainsDb[index]);
             }
         }
 
         public void SetPreamp(float preampDb)
         {
-            lock (_dspLock) _preampDb = Math.Clamp(preampDb, -15f, 15f);
+            lock (_paramLock) _preampDb = Math.Clamp(preampDb, -15f, 15f);
         }
 
         public void SetQFactor(float q)
         {
-            lock (_dspLock)
+            lock (_paramLock)
             {
                 _qFactor = Math.Clamp(q, 0.7f, 6.5f);
-                RebuildFilters();
+                int sr = WaveFormat.SampleRate;
+                for (int i = 0; i < 30; i++)
+                {
+                    _leftFilters[i].SetPeakingEq(sr, IsoFrequencies[i], _qFactor, _bandGainsDb[i]);
+                    _rightFilters[i].SetPeakingEq(sr, IsoFrequencies[i], _qFactor, _bandGainsDb[i]);
+                }
             }
         }
 
         public void SetEqBypass(bool bypassed)
         {
-            lock (_dspLock) _eqBypassed = bypassed;
+            lock (_paramLock) _eqBypassed = bypassed;
         }
 
         public void SetStereoOptions(float widthPercent, float balance, bool monoSum)
         {
-            lock (_dspLock)
+            lock (_paramLock)
             {
                 _stereoWidth = Math.Clamp(widthPercent / 100f, 0f, 2f);
                 _balance = Math.Clamp(balance / 100f, -1f, 1f);
@@ -95,27 +113,18 @@ namespace WinAudioEQ15.Audio
 
         public void SetTubeVst(float driveDb, float mixPercent)
         {
-            lock (_dspLock)
+            lock (_paramLock)
             {
                 _tubeDriveDb = Math.Clamp(driveDb, 0f, 18f);
                 _tubeMix = Math.Clamp(mixPercent / 100f, 0f, 1f);
             }
         }
 
-        private void RebuildFilters()
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float FlushDenormal(float x)
         {
-            for (int i = 0; i < 30; i++)
-            {
-                UpdateFilterAt(i);
-            }
-        }
-
-        private void UpdateFilterAt(int i)
-        {
-            int sr = WaveFormat.SampleRate;
-            float gain = _bandGainsDb[i];
-            _leftFilters[i] = BiQuadFilter.PeakingEQ(sr, IsoFrequencies[i], _qFactor, gain);
-            _rightFilters[i] = BiQuadFilter.PeakingEQ(sr, IsoFrequencies[i], _qFactor, gain);
+            if (!float.IsFinite(x) || MathF.Abs(x) < 1e-18f) return 0f;
+            return x;
         }
 
         public int Read(float[] buffer, int offset, int count)
@@ -126,87 +135,110 @@ namespace WinAudioEQ15.Audio
             int channels = WaveFormat.Channels;
             int sr = WaveFormat.SampleRate;
 
-            lock (_dspLock)
+            // Snapshot scalar parameters quickly so audio loop never blocks UI thread
+            bool eqBypassed, monoSum, limiterEnabled, softClip;
+            float targetPreampLin, width, balance, tubeDriveDb, targetTubeMix;
+            float threshDb, ceilDb, attackMs, releaseMs;
+
+            lock (_paramLock)
             {
-                float preampLin = _eqBypassed ? 1f : MathF.Pow(10f, _preampDb / 20f);
-                float threshLin = MathF.Pow(10f, Limiter.ThresholdDb / 20f);
-                float ceilLin = MathF.Pow(10f, Limiter.CeilingDb / 20f);
-                float attackCoef = MathF.Exp(-1f / (Math.Max(0.2f, Limiter.AttackMs) * 0.001f * sr));
-                float releaseCoef = MathF.Exp(-1f / (Math.Max(5f, Limiter.ReleaseMs) * 0.001f * sr));
+                eqBypassed = _eqBypassed;
+                targetPreampLin = eqBypassed ? 1f : MathF.Pow(10f, _preampDb / 20f);
+                width = _stereoWidth;
+                balance = _balance;
+                monoSum = _monoSum;
+                tubeDriveDb = _tubeDriveDb;
+                targetTubeMix = _tubeMix;
+                limiterEnabled = Limiter.Enabled;
+                threshDb = Limiter.ThresholdDb;
+                ceilDb = Limiter.CeilingDb;
+                attackMs = Limiter.AttackMs;
+                releaseMs = Limiter.ReleaseMs;
+                softClip = Limiter.SoftClip;
+            }
 
-                float maxL = 0f, maxR = 0f;
-                float minGainRed = 1f;
+            float threshLin = MathF.Pow(10f, threshDb / 20f);
+            float ceilLin = MathF.Pow(10f, ceilDb / 20f);
+            float attackCoef = MathF.Exp(-1f / (Math.Max(0.2f, attackMs) * 0.001f * sr));
+            float releaseCoef = MathF.Exp(-1f / (Math.Max(5f, releaseMs) * 0.001f * sr));
+            float paramSmooth = 1f - MathF.Exp(-1f / (0.008f * sr));
 
-                for (int i = offset; i < offset + read; i += channels)
+            float w = monoSum ? 0f : width;
+            float lBal = balance > 0f ? 1f - balance : 1f;
+            float rBal = balance < 0f ? 1f + balance : 1f;
+            float tubeK = 1f + tubeDriveDb * 0.4f;
+            float tubeInvTanhK = 1f / MathF.Tanh(tubeK);
+
+            float maxL = 0f, maxR = 0f;
+            float minGainRed = 1f;
+
+            for (int i = offset; i < offset + read; i += channels)
+            {
+                _smoothPreampLin += (targetPreampLin - _smoothPreampLin) * paramSmooth;
+                _smoothTubeMix += (targetTubeMix - _smoothTubeMix) * paramSmooth;
+
+                float l = buffer[i] * _smoothPreampLin;
+                float r = channels > 1 ? buffer[i + 1] * _smoothPreampLin : l;
+
+                // 1. 30-Band Peaking EQ (zero-allocation in-place biquads, skipping flat 0dB bands)
+                if (!eqBypassed)
                 {
-                    float l = buffer[i] * preampLin;
-                    float r = channels > 1 ? buffer[i + 1] * preampLin : l;
-
-                    // 1. 30-Band Peaking EQ
-                    if (!_eqBypassed)
+                    for (int b = 0; b < 30; b++)
                     {
-                        for (int b = 0; b < 30; b++)
+                        if (MathF.Abs(_bandGainsDb[b]) > 0.01f)
                         {
-                            if (MathF.Abs(_bandGainsDb[b]) > 0.01f)
-                            {
-                                l = _leftFilters[b].Transform(l);
-                                r = _rightFilters[b].Transform(r);
-                            }
+                            l = FlushDenormal(_leftFilters[b].Transform(l));
+                            r = FlushDenormal(_rightFilters[b].Transform(r));
                         }
                     }
-
-                    // 2. Stereo Matrix (Mid/Side Width + Mono + Balance)
-                    float w = _monoSum ? 0f : _stereoWidth;
-                    float mid = 0.5f * (l + r);
-                    float side = 0.5f * (l - r) * w;
-                    l = mid + side;
-                    r = mid - side;
-
-                    if (_balance > 0f) l *= 1f - _balance;
-                    else if (_balance < 0f) r *= 1f + _balance;
-
-                    // 3. Built-in VST Saturator Stage
-                    if (_tubeMix > 0.001f && _tubeDriveDb > 0.05f)
-                    {
-                        float k = 1f + _tubeDriveDb * 0.4f;
-                        float wetL = MathF.Tanh(l * k) / MathF.Tanh(k);
-                        float wetR = MathF.Tanh(r * k) / MathF.Tanh(k);
-                        l = l * (1f - _tubeMix) + wetL * _tubeMix;
-                        r = r * (1f - _tubeMix) + wetR * _tubeMix;
-                    }
-
-                    // 4. DSP Limiter + Soft-Clip Ceiling
-                    if (Limiter.Enabled)
-                    {
-                        float peak = MathF.Max(MathF.Abs(l), MathF.Abs(r));
-                        float targetGain = peak > threshLin ? (threshLin / peak) : 1.0f;
-                        float coef = targetGain < _limiterEnvelope ? attackCoef : releaseCoef;
-                        _limiterEnvelope = coef * _limiterEnvelope + (1f - coef) * targetGain;
-
-                        l *= _limiterEnvelope;
-                        r *= _limiterEnvelope;
-                        if (_limiterEnvelope < minGainRed) minGainRed = _limiterEnvelope;
-
-                        if (Limiter.SoftClip)
-                        {
-                            l = MathF.Tanh((l * 1.15f) / ceilLin) * ceilLin;
-                            r = MathF.Tanh((r * 1.15f) / ceilLin) * ceilLin;
-                        }
-                        l = Math.Clamp(l, -ceilLin, ceilLin);
-                        r = Math.Clamp(r, -ceilLin, ceilLin);
-                    }
-
-                    if (MathF.Abs(l) > maxL) maxL = MathF.Abs(l);
-                    if (MathF.Abs(r) > maxR) maxR = MathF.Abs(r);
-
-                    buffer[i] = l;
-                    if (channels > 1) buffer[i + 1] = r;
                 }
 
-                LeftPeakDb = maxL > 1e-5f ? 20f * MathF.Log10(maxL) : -72f;
-                RightPeakDb = maxR > 1e-5f ? 20f * MathF.Log10(maxR) : -72f;
-                GainReductionDb = minGainRed < 0.999f ? 20f * MathF.Log10(minGainRed) : 0f;
+                // 2. Stereo Matrix (Mid/Side Width + Mono + Balance)
+                float mid = 0.5f * (l + r);
+                float side = 0.5f * (l - r) * w;
+                l = (mid + side) * lBal;
+                r = (mid - side) * rBal;
+
+                // 3. Built-in VST Saturator Stage (smoothed mix)
+                if (_smoothTubeMix > 0.001f && tubeDriveDb > 0.05f)
+                {
+                    float wetL = MathF.Tanh(l * tubeK) * tubeInvTanhK;
+                    float wetR = MathF.Tanh(r * tubeK) * tubeInvTanhK;
+                    l = l * (1f - _smoothTubeMix) + wetL * _smoothTubeMix;
+                    r = r * (1f - _smoothTubeMix) + wetR * _smoothTubeMix;
+                }
+
+                // 4. DSP Limiter + Soft-Clip Ceiling
+                if (limiterEnabled)
+                {
+                    float peak = MathF.Max(MathF.Abs(l), MathF.Abs(r));
+                    float targetGain = peak > threshLin ? (threshLin / peak) : 1.0f;
+                    float coef = targetGain < _limiterEnvelope ? attackCoef : releaseCoef;
+                    _limiterEnvelope = coef * _limiterEnvelope + (1f - coef) * targetGain;
+
+                    l *= _limiterEnvelope;
+                    r *= _limiterEnvelope;
+                    if (_limiterEnvelope < minGainRed) minGainRed = _limiterEnvelope;
+
+                    if (softClip)
+                    {
+                        l = MathF.Tanh((l * 1.15f) / ceilLin) * ceilLin;
+                        r = MathF.Tanh((r * 1.15f) / ceilLin) * ceilLin;
+                    }
+                    l = Math.Clamp(l, -ceilLin, ceilLin);
+                    r = Math.Clamp(r, -ceilLin, ceilLin);
+                }
+
+                if (MathF.Abs(l) > maxL) maxL = MathF.Abs(l);
+                if (MathF.Abs(r) > maxR) maxR = MathF.Abs(r);
+
+                buffer[i] = l;
+                if (channels > 1) buffer[i + 1] = r;
             }
+
+            LeftPeakDb = maxL > 1e-5f ? 20f * MathF.Log10(maxL) : -72f;
+            RightPeakDb = maxR > 1e-5f ? 20f * MathF.Log10(maxR) : -72f;
+            GainReductionDb = minGainRed < 0.999f ? 20f * MathF.Log10(minGainRed) : 0f;
 
             return read;
         }

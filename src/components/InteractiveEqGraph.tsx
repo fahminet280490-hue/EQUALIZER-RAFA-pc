@@ -219,8 +219,9 @@ export const InteractiveEqGraph: React.FC<InteractiveEqGraphProps> = ({
       ctx.clip();
 
       const sr = dspEngine.getSampleRate();
+      const isEnginePlaying = dspEngine.getIsPlaying();
       if (showPre) {
-        sampleSpectrumAtLogPoints(dspEngine.getSpectrumData(false), smoothedPreRef.current, sr);
+        sampleSpectrumAtLogPoints(isEnginePlaying ? dspEngine.getSpectrumData(false) : null, smoothedPreRef.current, sr);
         ctx.beginPath();
         for (let i = 0; i < frequencyPoints.length; i++) {
           const x = freqToX(frequencyPoints[i], plotW);
@@ -237,7 +238,7 @@ export const InteractiveEqGraph: React.FC<InteractiveEqGraphProps> = ({
       }
 
       if (showPost) {
-        sampleSpectrumAtLogPoints(dspEngine.getSpectrumData(true), smoothedPostRef.current, sr);
+        sampleSpectrumAtLogPoints(isEnginePlaying ? dspEngine.getSpectrumData(true) : null, smoothedPostRef.current, sr);
         ctx.beginPath();
         ctx.moveTo(PAD_LEFT, PAD_TOP + plotH);
         for (let i = 0; i < frequencyPoints.length; i++) {
