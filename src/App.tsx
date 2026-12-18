@@ -7,6 +7,7 @@ import { DspLimiterRack } from './components/DspLimiterRack';
 import { EqFaderBank } from './components/EqFaderBank';
 import { InteractiveEqGraph } from './components/InteractiveEqGraph';
 import { PresetManagerPanel } from './components/PresetManagerPanel';
+import { SetupExeModal } from './components/SetupExeModal';
 import { VstPluginRack } from './components/VstPluginRack';
 import { WindowsOutputPanel } from './components/WindowsOutputPanel';
 import { BUILT_IN_PRESETS, DEFAULT_LIMITER, generateEqualizerApoConfig } from './data/presets';
@@ -152,6 +153,7 @@ export default function App() {
 
   // Export Modal & Toast
   const [apoModalOpen, setApoModalOpen] = useState(false);
+  const [setupModalOpen, setSetupModalOpen] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -578,9 +580,13 @@ export default function App() {
             <a href="#dsp-limiter" className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0">
               DSP Limiter
             </a>
-            <a href="#preset-audio" className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0">
-              Preset Audio
-            </a>
+            <button
+              type="button"
+              onClick={() => setSetupModalOpen(true)}
+              className="hover:text-amber-300 text-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Setup .exe
+            </button>
           </nav>
 
           {/* Zone 3: 1 Primary Action Button */}
@@ -812,6 +818,9 @@ export default function App() {
         presetName={activePreset?.name ?? 'Custom-EQ15'}
         onClose={() => setApoModalOpen(false)}
       />
+
+      {/* Setup .exe (C# .NET 8 / Electron) Builder Modal */}
+      <SetupExeModal open={setupModalOpen} onClose={() => setSetupModalOpen(false)} />
 
       {/* File Drop Overlay */}
       {isDraggingFile && (

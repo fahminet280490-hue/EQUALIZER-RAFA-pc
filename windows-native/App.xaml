@@ -1,0 +1,11 @@
+<Application x:Class="WinAudioEQ15.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             StartupUri="MainWindow.xaml">
+  <Application.Resources>
+    <SolidColorBrush x:Key="BgObsidian" Color="#090B10"/>
+    <SolidColorBrush x:Key="PanelSlate" Color="#11151E"/>
+    <SolidColorBrush x:Key="AccentAmber" Color="#F59E0B"/>
+    <SolidColorBrush x:Key="AccentCyan" Color="#06B6D4"/>
+  </Application.Resources>
+</Application>
