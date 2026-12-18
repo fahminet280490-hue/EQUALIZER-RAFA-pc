@@ -25,5 +25,5 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-echo [SUKSES] Installer selesai dibuat di: Output\WinAudioEQ15_Setup.exe
+echo [SUKSES] Installer selesai dibuat di: Output\WinAudioEQ30_Setup.exe
 endlocal

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy, Download, FileCode, Package, X } from 'lucide-react';
+import { Archive, Check, Copy, Download, FileCode, Package, X } from 'lucide-react';
 import appXamlRaw from '../../windows-native/App.xaml?raw';
 import appXamlCsRaw from '../../windows-native/App.xaml.cs?raw';
 import buildBatRaw from '../../windows-native/build-setup.bat?raw';
@@ -10,6 +10,8 @@ import mainWindowXamlRaw from '../../windows-native/MainWindow.xaml?raw';
 import mainWindowCsRaw from '../../windows-native/MainWindow.xaml.cs?raw';
 import csprojRaw from '../../windows-native/WinAudioEQ15.csproj?raw';
 import electronBuilderRaw from '../../electron-builder.yml?raw';
+import ghActionRaw from '../../.github/workflows/build-windows-exe.yml?raw';
+import { buildZipBlob } from '../utils/zipBuilder';
 
 interface SetupExeModalProps {
   open: boolean;
@@ -26,11 +28,12 @@ const CSHARP_FILES = [
   { id: 'appcs', name: 'App.xaml.cs', path: 'windows-native/App.xaml.cs', content: appXamlCsRaw },
   { id: 'iss', name: 'WinAudioEQ15_Setup.iss', path: 'windows-native/Installer/WinAudioEQ15_Setup.iss', content: innoIssRaw },
   { id: 'bat', name: 'build-setup.bat', path: 'windows-native/build-setup.bat', content: buildBatRaw },
+  { id: 'gh', name: 'build-windows-exe.yml', path: '.github/workflows/build-windows-exe.yml', content: ghActionRaw },
 ] as const;
 
 export const SetupExeModal: React.FC<SetupExeModalProps> = ({ open, onClose }) => {
   const [target, setTarget] = useState<'csharp' | 'electron'>('csharp');
-  const [selectedFileId, setSelectedFileId] = useState<string>('dsp');
+  const [selectedFileId, setSelectedFileId] = useState<string>('bat');
   const [copied, setCopied] = useState(false);
 
   if (!open) return null;
@@ -55,19 +58,41 @@ export const SetupExeModal: React.FC<SetupExeModalProps> = ({ open, onClose }) =
     URL.revokeObjectURL(url);
   };
 
+  const handleDownloadZipBundle = () => {
+    const zipEntries = [
+      { path: 'WinAudioEQ15.csproj', content: csprojRaw },
+      { path: 'Audio/Eq15DspProvider.cs', content: dspProviderRaw },
+      { path: 'Audio/WasapiDeviceService.cs', content: wasapiServiceRaw },
+      { path: 'MainWindow.xaml', content: mainWindowXamlRaw },
+      { path: 'MainWindow.xaml.cs', content: mainWindowCsRaw },
+      { path: 'App.xaml', content: appXamlRaw },
+      { path: 'App.xaml.cs', content: appXamlCsRaw },
+      { path: 'Installer/WinAudioEQ15_Setup.iss', content: innoIssRaw },
+      { path: 'build-setup.bat', content: buildBatRaw },
+      { path: '.github/workflows/build-windows-exe.yml', content: ghActionRaw },
+    ];
+    const blob = buildZipBlob(zipEntries);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'WinAudioEQ30-Windows-Source.zip';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
       <div className="w-full max-w-4xl rounded-md border border-[#252D3D] bg-[#11151E] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#1E2533] px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-[#1E2533] px-5 py-3.5 gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <Package className="h-4 w-4 text-amber-400 shrink-0" />
             <div className="min-w-0">
               <h3 className="text-sm font-semibold text-slate-100 truncate">
-                Konversi & Build Installer Setup.exe (Windows)
+                Paket Build Installer Setup.exe (Windows x64)
               </h3>
               <p className="text-xs text-slate-400 truncate">
-                Kode sumber native C# (.NET 8 WPF + NAudio + Inno Setup) & konfigurasi NSIS Electron tersedia di proyek.
+                Lingkungan browser Linux tidak memiliki kompiler Windows — unduh paket ZIP untuk build 1-klik di Windows atau via GitHub Actions.
               </p>
             </div>
           </div>
@@ -75,13 +100,13 @@ export const SetupExeModal: React.FC<SetupExeModalProps> = ({ open, onClose }) =
             type="button"
             onClick={onClose}
             aria-label="Tutup Modal Setup"
-            className="rounded p-1.5 text-slate-400 hover:bg-[#1B2130] hover:text-white transition-colors"
+            className="rounded p-1.5 text-slate-400 hover:bg-[#1B2130] hover:text-white transition-colors shrink-0"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Target Switcher */}
+        {/* Target Switcher & One-Click ZIP Download */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E2533] bg-[#0D1017] px-5 py-2.5">
           <div className="flex items-center rounded border border-[#252D3D] bg-[#090B10] p-0.5">
             <button
@@ -104,9 +129,14 @@ export const SetupExeModal: React.FC<SetupExeModalProps> = ({ open, onClose }) =
             </button>
           </div>
 
-          <span className="font-mono text-[11px] text-slate-400">
-            {target === 'csharp' ? 'Output: WinAudioEQ15_Setup.exe' : 'Output: WinAudio-EQ15-DSP-Setup.exe'}
-          </span>
+          <button
+            type="button"
+            onClick={handleDownloadZipBundle}
+            className="inline-flex items-center gap-1.5 rounded bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Archive className="h-3.5 w-3.5" />
+            Unduh Paket Proyek (.zip)
+          </button>
         </div>
 
         {/* Body */}
@@ -116,7 +146,7 @@ export const SetupExeModal: React.FC<SetupExeModalProps> = ({ open, onClose }) =
             {target === 'csharp' ? (
               <>
                 <div className="text-[11px] font-semibold text-slate-400 px-1">
-                  Berkas Proyek C# (windows-native/)
+                  Berkas Proyek Windows (10 file)
                 </div>
                 <div className="space-y-1">
                   {CSHARP_FILES.map((file) => (
@@ -140,7 +170,7 @@ export const SetupExeModal: React.FC<SetupExeModalProps> = ({ open, onClose }) =
               <div className="space-y-2.5 p-1 text-xs text-slate-300">
                 <p className="font-semibold text-cyan-300">Cara Build Electron Setup.exe:</p>
                 <ol className="list-decimal list-inside space-y-1.5 text-[11px] text-slate-400 leading-relaxed">
-                  <li>Ekspor/unduh repositori proyek ini ke PC Windows Anda.</li>
+                  <li>Ekspor/push proyek ini ke PC Windows atau GitHub.</li>
                   <li>
                     Jalankan: <code className="text-slate-200">npm install</code>
                   </li>
@@ -188,15 +218,13 @@ export const SetupExeModal: React.FC<SetupExeModalProps> = ({ open, onClose }) =
             <div className="border-t border-[#1E2533] bg-[#0D1017] px-4 py-2.5 text-xs text-slate-400">
               {target === 'csharp' ? (
                 <span>
-                  Perintah Build di Windows: buka folder <span className="font-mono text-slate-200">windows-native</span> lalu jalankan{' '}
-                  <span className="font-mono text-amber-300">build-setup.bat</span> (butuh .NET 8 SDK & Inno Setup 6) untuk menghasilkan{' '}
-                  <span className="font-mono text-emerald-400">Output\WinAudioEQ15_Setup.exe</span>.
+                  Cara tercepat: klik <strong className="text-emerald-400">Unduh Paket Proyek (.zip)</strong>, ekstrak di Windows, lalu jalankan{' '}
+                  <span className="font-mono text-amber-300">build-setup.bat</span> untuk menghasilkan{' '}
+                  <span className="font-mono text-emerald-400">Output\WinAudioEQ30_Setup.exe</span>.
                 </span>
               ) : (
                 <span>
-                  Berkas <span className="font-mono text-slate-200">electron/main.cjs</span>,{' '}
-                  <span className="font-mono text-slate-200">electron/preload.cjs</span>, dan{' '}
-                  <span className="font-mono text-slate-200">electron-builder.yml</span> sudah siap di proyek untuk paket installer NSIS Windows.
+                  Output Electron NSIS: <span className="font-mono text-cyan-300">dist-electron\WinAudio-EQ15-DSP-Setup-1.0.0.exe</span>.
                 </span>
               )}
             </div>

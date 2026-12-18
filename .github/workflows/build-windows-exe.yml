@@ -1,0 +1,42 @@
+name: Build Windows Setup (.exe)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-csharp-setup-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish self-contained Windows x64 executable
+        working-directory: windows-native
+        run: >
+          dotnet publish WinAudioEQ15.csproj
+          -c Release
+          -r win-x64
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -o publish/win-x64
+
+      - name: Build Inno Setup installer (WinAudioEQ30_Setup.exe)
+        working-directory: windows-native
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" Installer\WinAudioEQ15_Setup.iss
+
+      - name: Upload Windows Setup.exe & Portable .exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinAudio-EQ30-Windows-Build
+          path: |
+            windows-native/Output/WinAudioEQ30_Setup.exe
+            windows-native/publish/win-x64/WinAudioEQ15.exe

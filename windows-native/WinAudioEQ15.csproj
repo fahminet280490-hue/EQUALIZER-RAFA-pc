@@ -7,10 +7,9 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>WinAudioEQ15</AssemblyName>
     <RootNamespace>WinAudioEQ15</RootNamespace>
-    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <Version>1.0.0</Version>
     <Company>WinAudio DSP</Company>
-    <Product>WinAudio EQ-15 DSP</Product>
+    <Product>WinAudio EQ-30 DSP</Product>
   </PropertyGroup>
 
   <ItemGroup>
