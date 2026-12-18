@@ -1,12 +1,19 @@
-name: Build Windows Setup (.exe)
+name: Auto Build Windows Setup (.exe)
 
 on:
   push:
-    branches: [ main, master ]
+    tags:
+      - 'v*'
+    branches:
+      - '**'
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-csharp-setup-exe:
+    name: Build Native C# WPF Setup (.exe)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -17,7 +24,7 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Publish self-contained Windows x64 executable
+      - name: Restore & Publish Windows x64 Single-File (.exe)
         working-directory: windows-native
         run: >
           dotnet publish WinAudioEQ15.csproj
@@ -28,15 +35,76 @@ jobs:
           -p:IncludeNativeLibrariesForSelfExtract=true
           -o publish/win-x64
 
-      - name: Build Inno Setup installer (WinAudioEQ30_Setup.exe)
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Compile Installer (WinAudioEQ30_Setup.exe)
         working-directory: windows-native
+        shell: pwsh
         run: |
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" Installer\WinAudioEQ15_Setup.iss
 
-      - name: Upload Windows Setup.exe & Portable .exe
+      - name: Upload Native C# Setup.exe & Portable .exe
         uses: actions/upload-artifact@v4
         with:
-          name: WinAudio-EQ30-Windows-Build
+          name: WinAudio-EQ30-Native-CSharp-Exe
           path: |
             windows-native/Output/WinAudioEQ30_Setup.exe
             windows-native/publish/win-x64/WinAudioEQ15.exe
+
+  build-electron-setup-exe:
+    name: Build Full-UI Electron Setup (.exe)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies & build relative dist
+        run: |
+          if (Test-Path package-lock.json) { npm ci } else { npm install }
+          npx vite build --base=./
+
+      - name: Package NSIS Windows Installer (.exe)
+        run: |
+          npm install --no-save electron electron-builder
+          npx electron-builder --win nsis --publish never
+
+      - name: Upload Electron Setup.exe Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinAudio-EQ30-Electron-Setup-Exe
+          path: dist-electron/WinAudio-EQ30-DSP-Setup-*.exe
+
+  publish-github-release:
+    name: Publish GitHub Release (on tag v*)
+    needs: [build-csharp-setup-exe, build-electron-setup-exe]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download C# Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: WinAudio-EQ30-Native-CSharp-Exe
+          path: release-assets
+
+      - name: Download Electron Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: WinAudio-EQ30-Electron-Setup-Exe
+          path: release-assets
+
+      - name: Create GitHub Release with .exe Installers
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true

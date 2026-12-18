@@ -1,8 +1,7 @@
-appId: com.winaudio.eq15dsp
-productName: WinAudio EQ-15 DSP
+appId: com.winaudio.eq30dsp
+productName: WinAudio EQ-30 DSP
 directories:
   output: dist-electron
-  buildResources: build
 files:
   - dist/**/*
   - electron/**/*
@@ -12,11 +11,11 @@ win:
     - target: nsis
       arch:
         - x64
-  artifactName: WinAudio-EQ15-DSP-Setup-${version}.exe
+  artifactName: WinAudio-EQ30-DSP-Setup-${version}.exe
 nsis:
   oneClick: false
   perMachine: true
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: WinAudio EQ-15 DSP
+  shortcutName: WinAudio EQ-30 DSP

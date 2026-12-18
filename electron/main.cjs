@@ -8,7 +8,7 @@ function createMainWindow() {
     minWidth: 1080,
     minHeight: 720,
     backgroundColor: '#090B10',
-    title: 'WinAudio EQ-15 DSP',
+    title: 'WinAudio EQ-30 DSP',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

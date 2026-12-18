@@ -224,7 +224,7 @@ export const SetupExeModal: React.FC<SetupExeModalProps> = ({ open, onClose }) =
                 </span>
               ) : (
                 <span>
-                  Output Electron NSIS: <span className="font-mono text-cyan-300">dist-electron\WinAudio-EQ15-DSP-Setup-1.0.0.exe</span>.
+                  Output Electron NSIS: <span className="font-mono text-cyan-300">dist-electron\WinAudio-EQ30-DSP-Setup-1.0.0.exe</span>.
                 </span>
               )}
             </div>
