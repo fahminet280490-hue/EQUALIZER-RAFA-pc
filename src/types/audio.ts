@@ -75,3 +75,28 @@ export interface TelemetrySnapshot {
   sampleRate: number;
   latencyMs: number;
 }
+
+export type BuiltinVstType =
+  | 'tube_saturator'
+  | 'sub_exciter'
+  | 'studio_reverb'
+  | 'tape_delay'
+  | 'stereo_chorus'
+  | 'master_filter';
+
+export interface VstPluginInstance {
+  instanceId: string;
+  type: BuiltinVstType;
+  name: string;
+  enabled: boolean;
+  params: Record<string, number>;
+}
+
+export interface ExternalVstEntry {
+  id: string;
+  name: string;
+  dllPath: string;
+  enabled: boolean;
+  paramsString: string;
+}
+

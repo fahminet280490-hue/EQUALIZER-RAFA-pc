@@ -1,4 +1,4 @@
-import { EQ_FREQUENCIES, EqPreset, LimiterSettings } from '../types/audio';
+import { EQ_FREQUENCIES, EqPreset, ExternalVstEntry, LimiterSettings, VstPluginInstance } from '../types/audio';
 
 export const DEFAULT_LIMITER: LimiterSettings = {
   enabled: true,
@@ -111,7 +111,14 @@ export const BUILT_IN_PRESETS: EqPreset[] = [
   },
 ];
 
-export function generateEqualizerApoConfig(presetName: string, preampDb: number, bands: number[], limiter: LimiterSettings): string {
+export function generateEqualizerApoConfig(
+  presetName: string,
+  preampDb: number,
+  bands: number[],
+  limiter: LimiterSettings,
+  vstPlugins: VstPluginInstance[] = [],
+  externalVsts: ExternalVstEntry[] = []
+): string {
   const pairs = EQ_FREQUENCIES.map((freq, idx) => `${freq} ${bands[idx].toFixed(1)}`).join('; ');
   const lines = [
     `# WinAudio EQ-15 DSP — Konfigurasi Equalizer APO Windows`,
@@ -121,6 +128,26 @@ export function generateEqualizerApoConfig(presetName: string, preampDb: number,
     `Preamp: ${preampDb.toFixed(1)} dB`,
     `GraphicEQ: ${pairs}`,
   ];
+
+  const activeExternal = externalVsts.filter((v) => v.enabled && v.dllPath.trim().length > 0);
+  if (activeExternal.length > 0) {
+    lines.push(``, `# Eksternal Windows VST2 Plugins`);
+    activeExternal.forEach((vst) => {
+      const paramPart = vst.paramsString.trim() ? ` ${vst.paramsString.trim()}` : '';
+      lines.push(`VSTPlugin: Library "${vst.dllPath.trim()}"${paramPart}`);
+    });
+  }
+
+  const activeInternal = vstPlugins.filter((v) => v.enabled);
+  if (activeInternal.length > 0) {
+    lines.push(``, `# Rantai VST Internal Aktif di WinAudio DSP:`);
+    activeInternal.forEach((v, idx) => {
+      const summary = Object.entries(v.params)
+        .map(([k, val]) => `${k}=${val}`)
+        .join(', ');
+      lines.push(`# [${idx + 1}] ${v.name}: ${summary}`);
+    });
+  }
 
   if (limiter.enabled) {
     lines.push(

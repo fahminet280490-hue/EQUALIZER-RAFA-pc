@@ -1,4 +1,12 @@
-import { AudioSourceType, EQ_FREQUENCIES, LimiterSettings, OutputControlSettings, TelemetrySnapshot } from '../types/audio';
+import {
+  AudioSourceType,
+  BuiltinVstType,
+  EQ_FREQUENCIES,
+  LimiterSettings,
+  OutputControlSettings,
+  TelemetrySnapshot,
+  VstPluginInstance,
+} from '../types/audio';
 
 function dbToGain(db: number): number {
   return Math.pow(10, db / 20);
@@ -18,16 +26,299 @@ function makeSoftClipCurve(enabled: boolean, ceilingDb: number): Float32Array<Ar
   for (let i = 0; i < samples; i++) {
     const x = (i * 2) / samples - 1;
     if (!enabled) {
-      // Hard brickwall clamp at ceiling
       curve[i] = Math.max(-ceilingLin, Math.min(ceilingLin, x));
     } else {
-      // Smooth tanh soft saturation scaled to ceiling
       const drive = 1.25;
       const shaped = Math.tanh((x * drive) / ceilingLin) * ceilingLin;
       curve[i] = Math.max(-ceilingLin, Math.min(ceilingLin, shaped));
     }
   }
   return curve;
+}
+
+function makeTubeCurve(driveDb: number): Float32Array<ArrayBuffer> {
+  const samples = 1024;
+  const buffer = new ArrayBuffer(samples * 4);
+  const curve = new Float32Array(buffer);
+  const k = 1 + driveDb * 0.45;
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / samples - 1;
+    // Slight asymmetric warm saturation (even + odd harmonics)
+    const biased = x + 0.06 * x * x;
+    curve[i] = Math.tanh(biased * k) / Math.tanh(k);
+  }
+  return curve;
+}
+
+function makeSubHarmonicCurve(): Float32Array<ArrayBuffer> {
+  const samples = 1024;
+  const buffer = new ArrayBuffer(samples * 4);
+  const curve = new Float32Array(buffer);
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / samples - 1;
+    curve[i] = Math.tanh(x * 2.2 + 0.35 * (x * x - 0.15));
+  }
+  return curve;
+}
+
+function buildReverbImpulse(ctx: AudioContext, decaySec: number): AudioBuffer {
+  const rate = ctx.sampleRate;
+  const length = Math.max(rate * 0.25, Math.floor(rate * decaySec));
+  const buffer = ctx.createBuffer(2, length, rate);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buffer.getChannelData(ch);
+    for (let i = 0; i < length; i++) {
+      const t = i / length;
+      const env = Math.pow(1 - t, 2.4);
+      data[i] = (Math.random() * 2 - 1) * env * 0.55;
+    }
+  }
+  return buffer;
+}
+
+interface ActiveVstSlot {
+  instanceId: string;
+  type: BuiltinVstType;
+  input: GainNode;
+  output: GainNode;
+  update: (params: Record<string, number>, active: boolean) => void;
+  dispose: () => void;
+}
+
+function createVstSlotNodeGroup(ctx: AudioContext, plugin: VstPluginInstance): ActiveVstSlot {
+  const input = ctx.createGain();
+  const output = ctx.createGain();
+  const dryGain = ctx.createGain();
+  const wetGain = ctx.createGain();
+  const disposables: AudioNode[] = [input, output, dryGain, wetGain];
+  const stoppables: OscillatorNode[] = [];
+
+  input.connect(dryGain);
+  dryGain.connect(output);
+  wetGain.connect(output);
+
+  let updateFn: (params: Record<string, number>, active: boolean) => void;
+
+  if (plugin.type === 'tube_saturator') {
+    const driveNode = ctx.createGain();
+    const shaper = ctx.createWaveShaper();
+    shaper.oversample = '2x';
+    const toneLpf = ctx.createBiquadFilter();
+    toneLpf.type = 'lowpass';
+    const trimNode = ctx.createGain();
+
+    input.connect(driveNode);
+    driveNode.connect(shaper);
+    shaper.connect(toneLpf);
+    toneLpf.connect(trimNode);
+    trimNode.connect(wetGain);
+    disposables.push(driveNode, shaper, toneLpf, trimNode);
+
+    let lastDrive = -1;
+    updateFn = (p, active) => {
+      const now = ctx.currentTime;
+      const mix = active ? (p.mix ?? 45) / 100 : 0;
+      const drive = p.drive ?? 5.5;
+      if (Math.abs(drive - lastDrive) > 0.2) {
+        shaper.curve = makeTubeCurve(drive);
+        lastDrive = drive;
+      }
+      driveNode.gain.setTargetAtTime(dbToGain(drive * 0.4), now, 0.02);
+      toneLpf.frequency.setTargetAtTime(p.tone ?? 12500, now, 0.02);
+      trimNode.gain.setTargetAtTime(dbToGain(p.output ?? -1.5), now, 0.02);
+      dryGain.gain.setTargetAtTime(1 - mix, now, 0.02);
+      wetGain.gain.setTargetAtTime(mix, now, 0.02);
+    };
+  } else if (plugin.type === 'sub_exciter') {
+    const lpf = ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.Q.value = 0.9;
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = makeSubHarmonicCurve();
+    const postLpf = ctx.createBiquadFilter();
+    postLpf.type = 'lowpass';
+    postLpf.frequency.value = 260;
+    const punchGain = ctx.createGain();
+
+    input.connect(lpf);
+    lpf.connect(shaper);
+    shaper.connect(postLpf);
+    postLpf.connect(punchGain);
+    punchGain.connect(wetGain);
+    disposables.push(lpf, shaper, postLpf, punchGain);
+
+    updateFn = (p, active) => {
+      const now = ctx.currentTime;
+      const amt = active ? (p.amount ?? 35) / 100 : 0;
+      lpf.frequency.setTargetAtTime(p.cutoff ?? 90, now, 0.02);
+      punchGain.gain.setTargetAtTime(dbToGain(p.punch ?? 4.5), now, 0.02);
+      dryGain.gain.setTargetAtTime(1, now, 0.02);
+      wetGain.gain.setTargetAtTime(amt * 0.85, now, 0.02);
+    };
+  } else if (plugin.type === 'studio_reverb') {
+    const preDelay = ctx.createDelay(0.2);
+    const convolver = ctx.createConvolver();
+    const dampLpf = ctx.createBiquadFilter();
+    dampLpf.type = 'lowpass';
+
+    input.connect(preDelay);
+    preDelay.connect(convolver);
+    convolver.connect(dampLpf);
+    dampLpf.connect(wetGain);
+    disposables.push(preDelay, convolver, dampLpf);
+
+    let lastDecay = -1;
+    updateFn = (p, active) => {
+      const now = ctx.currentTime;
+      const mix = active ? (p.mix ?? 22) / 100 : 0;
+      const decay = p.decay ?? 1.6;
+      if (Math.abs(decay - lastDecay) >= 0.15) {
+        convolver.buffer = buildReverbImpulse(ctx, decay);
+        lastDecay = decay;
+      }
+      preDelay.delayTime.setTargetAtTime((p.predelay ?? 18) / 1000, now, 0.02);
+      dampLpf.frequency.setTargetAtTime(p.damping ?? 6800, now, 0.02);
+      dryGain.gain.setTargetAtTime(1 - mix * 0.45, now, 0.02);
+      wetGain.gain.setTargetAtTime(mix, now, 0.02);
+    };
+  } else if (plugin.type === 'tape_delay') {
+    const splitter = ctx.createChannelSplitter(2);
+    const merger = ctx.createChannelMerger(2);
+    const delayL = ctx.createDelay(1.5);
+    const delayR = ctx.createDelay(1.5);
+    const fbL = ctx.createGain();
+    const fbR = ctx.createGain();
+    const toneL = ctx.createBiquadFilter();
+    toneL.type = 'lowpass';
+    const toneR = ctx.createBiquadFilter();
+    toneR.type = 'lowpass';
+
+    input.connect(splitter);
+    splitter.connect(delayL, 0);
+    splitter.connect(delayR, 1);
+
+    delayL.connect(toneL);
+    toneL.connect(fbL);
+    fbL.connect(delayR); // Cross-feed ping pong warmth
+
+    delayR.connect(toneR);
+    toneR.connect(fbR);
+    fbR.connect(delayL);
+
+    toneL.connect(merger, 0, 0);
+    toneR.connect(merger, 0, 1);
+    merger.connect(wetGain);
+    disposables.push(splitter, merger, delayL, delayR, fbL, fbR, toneL, toneR);
+
+    updateFn = (p, active) => {
+      const now = ctx.currentTime;
+      const mix = active ? (p.mix ?? 18) / 100 : 0;
+      const timeSec = (p.time ?? 240) / 1000;
+      const fb = active ? Math.min(0.82, (p.feedback ?? 32) / 100) : 0;
+      const tone = p.tone ?? 4200;
+
+      delayL.delayTime.setTargetAtTime(timeSec, now, 0.03);
+      delayR.delayTime.setTargetAtTime(Math.min(1.4, timeSec * 1.33), now, 0.03);
+      fbL.gain.setTargetAtTime(fb, now, 0.02);
+      fbR.gain.setTargetAtTime(fb, now, 0.02);
+      toneL.frequency.setTargetAtTime(tone, now, 0.02);
+      toneR.frequency.setTargetAtTime(tone, now, 0.02);
+      dryGain.gain.setTargetAtTime(1, now, 0.02);
+      wetGain.gain.setTargetAtTime(mix, now, 0.02);
+    };
+  } else if (plugin.type === 'stereo_chorus') {
+    const splitter = ctx.createChannelSplitter(2);
+    const merger = ctx.createChannelMerger(2);
+    const delayL = ctx.createDelay(0.1);
+    const delayR = ctx.createDelay(0.1);
+    delayL.delayTime.value = 0.015;
+    delayR.delayTime.value = 0.019;
+
+    const lfo = ctx.createOscillator();
+    lfo.type = 'sine';
+    const depthL = ctx.createGain();
+    const depthR = ctx.createGain();
+    lfo.connect(depthL);
+    lfo.connect(depthR);
+    depthL.connect(delayL.delayTime);
+    depthR.connect(delayR.delayTime);
+    lfo.start();
+    stoppables.push(lfo);
+
+    input.connect(splitter);
+    splitter.connect(delayL, 0);
+    splitter.connect(delayR, 1);
+    delayL.connect(merger, 0, 0);
+    delayR.connect(merger, 0, 1);
+    merger.connect(wetGain);
+    disposables.push(splitter, merger, delayL, delayR, lfo, depthL, depthR);
+
+    updateFn = (p, active) => {
+      const now = ctx.currentTime;
+      const mix = active ? (p.mix ?? 28) / 100 : 0;
+      const depthSec = ((p.depth ?? 3.0) / 1000) * 0.6;
+      lfo.frequency.setTargetAtTime(p.rate ?? 0.9, now, 0.03);
+      depthL.gain.setTargetAtTime(depthSec, now, 0.02);
+      depthR.gain.setTargetAtTime(-depthSec, now, 0.02);
+      dryGain.gain.setTargetAtTime(1 - mix * 0.35, now, 0.02);
+      wetGain.gain.setTargetAtTime(mix, now, 0.02);
+    };
+  } else {
+    // master_filter: 24 dB/oct HPF + LPF
+    const hpf1 = ctx.createBiquadFilter();
+    const hpf2 = ctx.createBiquadFilter();
+    const lpf1 = ctx.createBiquadFilter();
+    const lpf2 = ctx.createBiquadFilter();
+    hpf1.type = 'highpass';
+    hpf2.type = 'highpass';
+    lpf1.type = 'lowpass';
+    lpf2.type = 'lowpass';
+
+    input.connect(hpf1);
+    hpf1.connect(hpf2);
+    hpf2.connect(lpf1);
+    lpf1.connect(lpf2);
+    lpf2.connect(wetGain);
+    disposables.push(hpf1, hpf2, lpf1, lpf2);
+
+    updateFn = (p, active) => {
+      const now = ctx.currentTime;
+      const hpfFreq = p.hpf ?? 30;
+      const lpfFreq = p.lpf ?? 18500;
+      hpf1.frequency.setTargetAtTime(hpfFreq, now, 0.02);
+      hpf2.frequency.setTargetAtTime(hpfFreq, now, 0.02);
+      lpf1.frequency.setTargetAtTime(lpfFreq, now, 0.02);
+      lpf2.frequency.setTargetAtTime(lpfFreq, now, 0.02);
+      dryGain.gain.setTargetAtTime(active ? 0 : 1, now, 0.02);
+      wetGain.gain.setTargetAtTime(active ? 1 : 0, now, 0.02);
+    };
+  }
+
+  updateFn(plugin.params, plugin.enabled);
+
+  return {
+    instanceId: plugin.instanceId,
+    type: plugin.type,
+    input,
+    output,
+    update: updateFn,
+    dispose: () => {
+      stoppables.forEach((osc) => {
+        try {
+          osc.stop();
+        } catch {
+          // Ignore
+        }
+      });
+      disposables.forEach((node) => {
+        try {
+          node.disconnect();
+        } catch {
+          // Ignore
+        }
+      });
+    },
+  };
 }
 
 export class WinAudioDspEngine {
@@ -57,6 +348,15 @@ export class WinAudioDspEngine {
   private midRightGain!: GainNode;
   private crossLtoR!: GainNode;
   private crossRtoL!: GainNode;
+
+  // VST Rack Bus
+  private vstRackInput!: GainNode;
+  private vstRackOutput!: GainNode;
+  private activeVstSlots: ActiveVstSlot[] = [];
+  private cachedVstPlugins: VstPluginInstance[] = [];
+  private cachedVstRackBypassed = false;
+
+  // Limiter & Output stage
   private limiterDriveNode!: GainNode;
   private compressorNode!: DynamicsCompressorNode;
   private softClipperNode!: WaveShaperNode;
@@ -166,6 +466,10 @@ export class WinAudioDspEngine {
     this.crossLtoR = this.ctx.createGain();
     this.crossRtoL = this.ctx.createGain();
 
+    // VST Rack Bus
+    this.vstRackInput = this.ctx.createGain();
+    this.vstRackOutput = this.ctx.createGain();
+
     // Limiter & Dynamics stage
     this.limiterDriveNode = this.ctx.createGain();
     this.compressorNode = this.ctx.createDynamicsCompressor();
@@ -198,10 +502,8 @@ export class WinAudioDspEngine {
 
     // Connect EQ end -> Stereo Matrix
     prev.connect(this.splitterMatrix);
-    // Direct L/R paths
     this.splitterMatrix.connect(this.midLeftGain, 0);
     this.splitterMatrix.connect(this.midRightGain, 1);
-    // Cross L/R paths for Stereo Width & Mono Sum
     this.splitterMatrix.connect(this.crossLtoR, 0);
     this.splitterMatrix.connect(this.crossRtoL, 1);
 
@@ -213,8 +515,10 @@ export class WinAudioDspEngine {
     this.leftGain.connect(this.mergerMatrix, 0, 0);
     this.rightGain.connect(this.mergerMatrix, 0, 1);
 
-    // Stereo Matrix -> Limiter Drive -> Compressor -> Soft Clipper -> Ceiling -> Master Gain -> Post Analyser
-    this.mergerMatrix.connect(this.limiterDriveNode);
+    // Stereo Matrix -> VST Rack -> Limiter Drive -> Compressor -> Soft Clipper -> Ceiling -> Master Gain -> Post Analyser
+    this.mergerMatrix.connect(this.vstRackInput);
+    this.vstRackInput.connect(this.vstRackOutput);
+    this.vstRackOutput.connect(this.limiterDriveNode);
     this.limiterDriveNode.connect(this.compressorNode);
     this.compressorNode.connect(this.softClipperNode);
     this.softClipperNode.connect(this.ceilingNode);
@@ -265,13 +569,58 @@ export class WinAudioDspEngine {
     });
   }
 
+  public setVstChain(plugins: VstPluginInstance[], rackBypassed: boolean): void {
+    this.cachedVstPlugins = plugins.map((p) => ({ ...p, params: { ...p.params } }));
+    this.cachedVstRackBypassed = rackBypassed;
+
+    if (!this.initialized || !this.ctx) return;
+
+    const topologyMatches =
+      plugins.length === this.activeVstSlots.length &&
+      plugins.every((p, idx) => p.instanceId === this.activeVstSlots[idx]?.instanceId);
+
+    if (topologyMatches) {
+      plugins.forEach((p, idx) => {
+        this.activeVstSlots[idx].update(p.params, !rackBypassed && p.enabled);
+      });
+      return;
+    }
+
+    // Rebuild serial VST rack topology cleanly
+    try {
+      this.vstRackInput.disconnect();
+    } catch {
+      // Ignore
+    }
+    this.activeVstSlots.forEach((slot) => slot.dispose());
+    this.activeVstSlots = [];
+
+    if (plugins.length === 0) {
+      this.vstRackInput.connect(this.vstRackOutput);
+      return;
+    }
+
+    const newSlots = plugins.map((p) => {
+      const slot = createVstSlotNodeGroup(this.ctx!, p);
+      slot.update(p.params, !rackBypassed && p.enabled);
+      return slot;
+    });
+
+    let prev: AudioNode = this.vstRackInput;
+    for (const slot of newSlots) {
+      prev.connect(slot.input);
+      prev = slot.output;
+    }
+    prev.connect(this.vstRackOutput);
+    this.activeVstSlots = newSlots;
+  }
+
   public setLimiterSettings(settings: LimiterSettings): void {
     this.limiterSettings = { ...settings };
     if (!this.initialized || !this.ctx) return;
     const now = this.ctx.currentTime;
 
     if (settings.enabled) {
-      // Auto makeup compensates gently when threshold is pulled down
       const makeupDb = settings.autoMakeup ? Math.min(9, Math.abs(settings.threshold) * 0.45) : 0;
       this.limiterDriveNode.gain.setTargetAtTime(dbToGain(makeupDb), now, 0.02);
       this.compressorNode.threshold.setTargetAtTime(settings.threshold, now, 0.015);
@@ -282,7 +631,6 @@ export class WinAudioDspEngine {
       this.softClipperNode.curve = makeSoftClipCurve(settings.softClip, settings.ceiling);
       this.ceilingNode.gain.setTargetAtTime(dbToGain(settings.ceiling), now, 0.015);
     } else {
-      // Bypass limiter cleanly
       this.limiterDriveNode.gain.setTargetAtTime(1, now, 0.02);
       this.compressorNode.threshold.setTargetAtTime(0, now, 0.02);
       this.compressorNode.ratio.setTargetAtTime(1, now, 0.02);
@@ -297,12 +645,10 @@ export class WinAudioDspEngine {
     if (!this.initialized || !this.ctx) return;
     const now = this.ctx.currentTime;
 
-    // Master Volume (perceptual logarithmic taper)
     const normalized = settings.muted ? 0 : Math.pow(settings.masterVolume / 100, 1.8);
     this.masterGainNode.gain.setTargetAtTime(normalized, now, 0.015);
 
-    // Stereo Width & Mono & Swap Matrix
-    const w = settings.monoSum ? 0 : settings.stereoWidth / 100; // 0 = mono, 1 = normal, 2 = ultra wide
+    const w = settings.monoSum ? 0 : settings.stereoWidth / 100;
     const midCoef = 0.5 * (1 + w);
     const sideCoef = 0.5 * (1 - w);
 
@@ -318,7 +664,6 @@ export class WinAudioDspEngine {
       this.crossLtoR.gain.setTargetAtTime(sideCoef, now, 0.02);
     }
 
-    // Balance (-100..+100)
     const bal = settings.balance / 100;
     const lBal = bal > 0 ? 1 - bal : 1;
     const rBal = bal < 0 ? 1 + bal : 1;
@@ -352,7 +697,6 @@ export class WinAudioDspEngine {
       }
     }
 
-    // Fallback via MediaStreamAudioDestinationNode + HTMLAudioElement.setSinkId
     try {
       if (!this.streamDest) {
         this.streamDest = this.ctx.createMediaStreamDestination();
@@ -379,6 +723,7 @@ export class WinAudioDspEngine {
 
   private applyAllParameters(): void {
     this.setEqParameters(this.bands, this.preampDb, this.qFactor, this.eqBypassed);
+    this.setVstChain(this.cachedVstPlugins, this.cachedVstRackBypassed);
     this.setLimiterSettings(this.limiterSettings);
     this.setOutputSettings(this.outputSettings);
   }
@@ -395,7 +740,7 @@ export class WinAudioDspEngine {
         }
         node.disconnect();
       } catch {
-        // Ignore already stopped nodes
+        // Ignore
       }
     });
     this.synthNodes = [];
@@ -467,7 +812,6 @@ export class WinAudioDspEngine {
       this.synthInterval = window.setInterval(scheduleSweep, 5600);
       this.synthNodes.push(osc, gain);
     } else if (type === 'sub_pulse') {
-      // Rhythmic sub bass + hi-hat pulse to clearly trigger EQ & Limiter GR
       const triggerPulse = () => {
         if (!this.ctx) return;
         const now = this.ctx.currentTime;
@@ -483,7 +827,6 @@ export class WinAudioDspEngine {
         kickOsc.start(now);
         kickOsc.stop(now + 0.38);
 
-        // Bright harmonic click at 3kHz/8kHz on offbeat
         const hatOsc = this.ctx.createOscillator();
         const hatGain = this.ctx.createGain();
         hatOsc.type = 'triangle';
@@ -499,7 +842,6 @@ export class WinAudioDspEngine {
       triggerPulse();
       this.synthInterval = window.setInterval(triggerPulse, 500);
     } else if (type === 'synth_pad') {
-      // Rich wide stereo chord pad spanning 55Hz - 8kHz so all 15 EQ bands show real response
       const freqs = [55, 110, 164.81, 220, 329.63, 493.88, 659.25, 1318.5];
       const masterPad = this.ctx.createGain();
       masterPad.gain.value = 0.14;
@@ -514,7 +856,7 @@ export class WinAudioDspEngine {
         osc.type = idx % 2 === 0 ? 'sawtooth' : 'triangle';
         osc.frequency.value = f;
         osc.detune.value = (idx - 3.5) * 4.5;
-        panner.pan.value = ((idx % 2 === 0 ? -1 : 1) * (0.2 + (idx / freqs.length) * 0.55));
+        panner.pan.value = (idx % 2 === 0 ? -1 : 1) * (0.2 + (idx / freqs.length) * 0.55);
         lp.type = 'lowpass';
         lp.frequency.value = 6500;
         const vGain = this.ctx.createGain();
@@ -570,7 +912,6 @@ export class WinAudioDspEngine {
           autoGainControl: false,
         },
       });
-      // Stop video track immediately if only audio DSP is needed
       displayStream.getVideoTracks().forEach((t) => t.stop());
       if (displayStream.getAudioTracks().length === 0) {
         throw new Error('Tidak ada trek audio yang dibagikan. Centang "Share system/tab audio" saat memilih sumber.');
@@ -600,7 +941,6 @@ export class WinAudioDspEngine {
     const phase = new Float32Array(new ArrayBuffer(numPoints * 4));
 
     if (!this.initialized || this.eqFilters.length === 0) {
-      // Pure analytical fallback before AudioContext starts so curve is always visible & accurate
       const sr = 48000;
       const basePreamp = this.eqBypassed ? 0 : this.preampDb;
       totalDb.fill(basePreamp);

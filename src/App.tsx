@@ -7,18 +7,24 @@ import { DspLimiterRack } from './components/DspLimiterRack';
 import { EqFaderBank } from './components/EqFaderBank';
 import { InteractiveEqGraph } from './components/InteractiveEqGraph';
 import { PresetManagerPanel } from './components/PresetManagerPanel';
+import { VstPluginRack } from './components/VstPluginRack';
 import { WindowsOutputPanel } from './components/WindowsOutputPanel';
 import { BUILT_IN_PRESETS, DEFAULT_LIMITER, generateEqualizerApoConfig } from './data/presets';
+import { createVstInstance, VST_PLUGIN_CATALOG } from './data/vstCatalog';
 import {
   AudioDeviceOption,
   AudioSourceType,
+  BuiltinVstType,
   EqPreset,
+  ExternalVstEntry,
   LimiterSettings,
   OutputControlSettings,
+  VstPluginInstance,
 } from './types/audio';
 
 const STORAGE_PRESETS_KEY = 'winaudio_eq15_custom_presets_v1';
 const STORAGE_STATE_KEY = 'winaudio_eq15_state_v1';
+const STORAGE_VST_KEY = 'winaudio_eq15_vst_rack_v1';
 
 interface DspSlotState {
   bands: number[];
@@ -67,8 +73,39 @@ function loadSavedState(): { slotA: DspSlotState; output: OutputControlSettings 
   }
 }
 
+function loadSavedVstState(): {
+  plugins: VstPluginInstance[];
+  rackBypassed: boolean;
+  externalVsts: ExternalVstEntry[];
+} {
+  try {
+    const raw = localStorage.getItem(STORAGE_VST_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed.plugins)) {
+        return {
+          plugins: parsed.plugins,
+          rackBypassed: Boolean(parsed.rackBypassed),
+          externalVsts: Array.isArray(parsed.externalVsts) ? parsed.externalVsts : [],
+        };
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return {
+    plugins: [
+      { ...createVstInstance('tube_saturator'), enabled: false },
+      { ...createVstInstance('studio_reverb'), enabled: false },
+    ],
+    rackBypassed: false,
+    externalVsts: [],
+  };
+}
+
 export default function App() {
   const saved = useMemo(() => loadSavedState(), []);
+  const savedVst = useMemo(() => loadSavedVstState(), []);
   const [customPresets, setCustomPresets] = useState<EqPreset[]>(() => loadSavedCustomPresets());
   const allPresets = useMemo(() => [...BUILT_IN_PRESETS, ...customPresets], [customPresets]);
 
@@ -97,6 +134,11 @@ export default function App() {
   const [showPreSpectrum, setShowPreSpectrum] = useState(true);
   const [showPostSpectrum, setShowPostSpectrum] = useState(true);
   const [activeBandIndex, setActiveBandIndex] = useState<number | null>(null);
+
+  // VST Plugin Rack state
+  const [vstPlugins, setVstPlugins] = useState<VstPluginInstance[]>(() => savedVst.plugins);
+  const [vstRackBypassed, setVstRackBypassed] = useState<boolean>(() => savedVst.rackBypassed);
+  const [externalVsts, setExternalVsts] = useState<ExternalVstEntry[]>(() => savedVst.externalVsts);
 
   // Audio Engine & Source state
   const [activeSource, setActiveSource] = useState<AudioSourceType>('synth_pad');
@@ -133,6 +175,10 @@ export default function App() {
     dspEngine.setOutputSettings(outputSettings);
   }, [outputSettings]);
 
+  useEffect(() => {
+    dspEngine.setVstChain(vstPlugins, vstRackBypassed);
+  }, [vstPlugins, vstRackBypassed]);
+
   // Persist custom presets & console state
   useEffect(() => {
     try {
@@ -149,6 +195,17 @@ export default function App() {
       // Ignore
     }
   }, [slotA, outputSettings]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_VST_KEY,
+        JSON.stringify({ plugins: vstPlugins, rackBypassed: vstRackBypassed, externalVsts })
+      );
+    } catch {
+      // Ignore
+    }
+  }, [vstPlugins, vstRackBypassed, externalVsts]);
 
   // Enumerate Windows audio output devices
   const refreshDevices = useCallback(async (requestPermission = false) => {
@@ -384,15 +441,98 @@ export default function App() {
     }
   };
 
+  // VST Rack handlers
+  const handleAddVstPlugin = useCallback(
+    (type: BuiltinVstType) => {
+      if (vstPlugins.length >= 6) {
+        showToast('Maksimal 6 modul VST dalam rantai sinyal');
+        return;
+      }
+      const next = createVstInstance(type);
+      setVstPlugins((prev) => [...prev, next]);
+      showToast(`Plugin "${next.name}" ditambahkan ke rack`);
+    },
+    [showToast, vstPlugins.length]
+  );
+
+  const handleToggleVstPlugin = useCallback((instanceId: string) => {
+    setVstPlugins((prev) =>
+      prev.map((p) => (p.instanceId === instanceId ? { ...p, enabled: !p.enabled } : p))
+    );
+  }, []);
+
+  const handleRemoveVstPlugin = useCallback((instanceId: string) => {
+    setVstPlugins((prev) => prev.filter((p) => p.instanceId !== instanceId));
+  }, []);
+
+  const handleMoveVstPlugin = useCallback((instanceId: string, direction: -1 | 1) => {
+    setVstPlugins((prev) => {
+      const idx = prev.findIndex((p) => p.instanceId === instanceId);
+      const target = idx + direction;
+      if (idx < 0 || target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(target, 0, item);
+      return copy;
+    });
+  }, []);
+
+  const handleUpdateVstParam = useCallback((instanceId: string, key: string, value: number) => {
+    setVstPlugins((prev) =>
+      prev.map((p) =>
+        p.instanceId === instanceId ? { ...p, params: { ...p.params, [key]: value } } : p
+      )
+    );
+  }, []);
+
+  const handleResetVstParams = useCallback((instanceId: string) => {
+    setVstPlugins((prev) =>
+      prev.map((p) => {
+        if (p.instanceId !== instanceId) return p;
+        const schema = VST_PLUGIN_CATALOG.find((c) => c.type === p.type);
+        if (!schema) return p;
+        const defaults: Record<string, number> = {};
+        schema.params.forEach((param) => {
+          defaults[param.key] = param.defaultValue;
+        });
+        return { ...p, params: defaults };
+      })
+    );
+  }, []);
+
+  const handleAddExternalVst = useCallback(
+    (entry: Omit<ExternalVstEntry, 'id'>) => {
+      const created: ExternalVstEntry = {
+        ...entry,
+        id: `ext-vst-${Date.now()}`,
+      };
+      setExternalVsts((prev) => [...prev, created]);
+      showToast(`VST2 "${created.name}" ditambahkan ke ekspor Equalizer APO`);
+    },
+    [showToast]
+  );
+
+  const handleToggleExternalVst = useCallback((id: string) => {
+    setExternalVsts((prev) =>
+      prev.map((v) => (v.id === id ? { ...v, enabled: !v.enabled } : v))
+    );
+  }, []);
+
+  const handleRemoveExternalVst = useCallback((id: string) => {
+    setExternalVsts((prev) => prev.filter((v) => v.id !== id));
+  }, []);
+
   const apoConfigText = useMemo(
     () =>
       generateEqualizerApoConfig(
         activePreset?.name ?? 'Custom EQ-15',
         currentSlot.preampDb,
         currentSlot.bands,
-        currentSlot.limiter
+        currentSlot.limiter,
+        vstPlugins,
+        externalVsts
       ),
-    [activePreset?.name, currentSlot.bands, currentSlot.limiter, currentSlot.preampDb]
+    [activePreset?.name, currentSlot.bands, currentSlot.limiter, currentSlot.preampDb, vstPlugins, externalVsts]
   );
 
   // Global drag-and-drop audio file handler
@@ -431,6 +571,9 @@ export default function App() {
             </a>
             <a href="#equalizer-15" className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0">
               Grafis EQ-15
+            </a>
+            <a href="#vst-plugin" className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0">
+              VST Plugin
             </a>
             <a href="#dsp-limiter" className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0">
               DSP Limiter
@@ -620,6 +763,23 @@ export default function App() {
                 onBandChange={handleBandChange}
               />
             </section>
+
+            {/* VST Plugin Rack */}
+            <VstPluginRack
+              plugins={vstPlugins}
+              rackBypassed={vstRackBypassed}
+              externalVsts={externalVsts}
+              onToggleRackBypass={() => setVstRackBypassed((b) => !b)}
+              onAddPlugin={handleAddVstPlugin}
+              onTogglePlugin={handleToggleVstPlugin}
+              onRemovePlugin={handleRemoveVstPlugin}
+              onMovePlugin={handleMoveVstPlugin}
+              onUpdateParam={handleUpdateVstParam}
+              onResetPluginParams={handleResetVstParams}
+              onAddExternalVst={handleAddExternalVst}
+              onToggleExternalVst={handleToggleExternalVst}
+              onRemoveExternalVst={handleRemoveExternalVst}
+            />
 
             {/* Audio Source & File Player Section */}
             <AudioSourcePanel
