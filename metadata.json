@@ -1,0 +1,6 @@
+{
+  "name": "WinAudio EQ-15 DSP",
+  "description": "Kontroler output audio Windows dengan Equalizer grafis 15-band interaktif, DSP Limiter real-time, dan manajemen preset audio.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
