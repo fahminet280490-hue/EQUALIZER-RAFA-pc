@@ -18,18 +18,19 @@ namespace WinAudioEQ15.Audio
     {
         public static readonly float[] IsoFrequencies =
         {
-            25f, 40f, 63f, 100f, 160f, 250f, 400f, 630f,
-            1000f, 1600f, 2500f, 4000f, 6300f, 10000f, 16000f
+            25f, 31.5f, 40f, 50f, 63f, 80f, 100f, 125f, 160f, 200f,
+            250f, 315f, 400f, 500f, 630f, 800f, 1000f, 1250f, 1600f, 2000f,
+            2500f, 3150f, 4000f, 5000f, 6300f, 8000f, 10000f, 12500f, 16000f, 20000f
         };
 
         private readonly ISampleProvider _source;
-        private readonly BiQuadFilter[] _leftFilters = new BiQuadFilter[15];
-        private readonly BiQuadFilter[] _rightFilters = new BiQuadFilter[15];
-        private readonly float[] _bandGainsDb = new float[15];
+        private readonly BiQuadFilter[] _leftFilters = new BiQuadFilter[30];
+        private readonly BiQuadFilter[] _rightFilters = new BiQuadFilter[30];
+        private readonly float[] _bandGainsDb = new float[30];
         private readonly object _dspLock = new();
 
         private float _preampDb = 0f;
-        private float _qFactor = 1.4f;
+        private float _qFactor = 4.0f;
         private bool _eqBypassed = false;
         private float _stereoWidth = 1.0f;
         private float _balance = 0.0f;
@@ -55,7 +56,7 @@ namespace WinAudioEQ15.Audio
 
         public void SetBandGain(int index, float gainDb)
         {
-            if (index < 0 || index >= 15) return;
+            if (index < 0 || index >= 30) return;
             lock (_dspLock)
             {
                 _bandGainsDb[index] = Math.Clamp(gainDb, -15f, 15f);
@@ -72,7 +73,7 @@ namespace WinAudioEQ15.Audio
         {
             lock (_dspLock)
             {
-                _qFactor = Math.Clamp(q, 0.7f, 4.5f);
+                _qFactor = Math.Clamp(q, 0.7f, 6.5f);
                 RebuildFilters();
             }
         }
@@ -103,7 +104,7 @@ namespace WinAudioEQ15.Audio
 
         private void RebuildFilters()
         {
-            for (int i = 0; i < 15; i++)
+            for (int i = 0; i < 30; i++)
             {
                 UpdateFilterAt(i);
             }
@@ -141,10 +142,10 @@ namespace WinAudioEQ15.Audio
                     float l = buffer[i] * preampLin;
                     float r = channels > 1 ? buffer[i + 1] * preampLin : l;
 
-                    // 1. 15-Band Peaking EQ
+                    // 1. 30-Band Peaking EQ
                     if (!_eqBypassed)
                     {
-                        for (int b = 0; b < 15; b++)
+                        for (int b = 0; b < 30; b++)
                         {
                             if (MathF.Abs(_bandGainsDb[b]) > 0.01f)
                             {

@@ -386,8 +386,8 @@ export class WinAudioDspEngine {
 
   // Cached DSP parameters
   private eqBypassed = false;
-  private bands = new Array(15).fill(0);
-  private qFactor = 1.4;
+  private bands = new Array(EQ_FREQUENCIES.length).fill(0);
+  private qFactor = 4.0;
   private preampDb = 0;
   private limiterSettings: LimiterSettings = {
     enabled: true,

@@ -14,7 +14,7 @@ namespace WinAudioEQ15
     public partial class MainWindow : Window
     {
         private readonly WasapiDeviceService _deviceService = new();
-        private readonly Slider[] _eqSliders = new Slider[15];
+        private readonly Slider[] _eqSliders = new Slider[30];
         private readonly DispatcherTimer _meterTimer = new() { Interval = TimeSpan.FromMilliseconds(40) };
 
         private IWavePlayer? _output;
@@ -24,11 +24,11 @@ namespace WinAudioEQ15
 
         private readonly Dictionary<string, float[]> _presets = new()
         {
-            ["Flat (Referensi)"] = new float[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
-            ["Bass Boost & Sub Punch"] = new float[] { 4.5f, 6f, 5.5f, 4f, 2f, 0.5f, -0.5f, -0.5f, 0, 0.5f, 1.5f, 2f, 2.5f, 2f, 1f },
-            ["Vokal & Podcast Jernih"] = new float[] { -6f, -4.5f, -3f, -1.5f, 0, 0.5f, -1f, 0.5f, 2f, 3.5f, 4.5f, 4f, 2.5f, 1f, -1f },
-            ["Studio Warmth"] = new float[] { 1.5f, 2f, 2f, 1.5f, 1f, 0.5f, -0.5f, -1f, 0, 0.5f, 1.5f, 2.5f, 3f, 3.5f, 2.5f },
-            ["Gaming FPS"] = new float[] { -4f, -3.5f, -2.5f, -1.5f, -0.5f, 0, 0.5f, 1.5f, 2.5f, 3.5f, 5f, 6f, 4.5f, 2f, 0.5f },
+            ["Flat (Referensi)"] = new float[30],
+            ["Bass Boost & Sub Punch"] = new float[] { 4, 5, 6, 6, 5.5f, 4.5f, 3.5f, 2.5f, 1.5f, 0.5f, 0, -0.5f, -0.5f, -0.5f, 0, 0, 0, 0.5f, 0.5f, 1, 1.5f, 1.5f, 2, 2.5f, 2.5f, 2, 1.5f, 1, 0.5f, 0 },
+            ["Vokal & Podcast Jernih"] = new float[] { -7, -6, -5, -4, -3, -2, -1.5f, -1, 0, 0.5f, 0.5f, 0, -1, -0.5f, 0.5f, 1, 2, 2.5f, 3.5f, 4, 4.5f, 4.5f, 4, 3, 2.5f, 1.5f, 1, 0, -1, -2 },
+            ["Studio Warmth"] = new float[] { 1, 1.5f, 2, 2, 2, 1.5f, 1.5f, 1, 1, 0.5f, 0.5f, 0, -0.5f, -0.5f, -1, -0.5f, 0, 0.5f, 0.5f, 1, 1.5f, 2, 2.5f, 2.5f, 3, 3.5f, 3.5f, 3, 2.5f, 1.5f },
+            ["Gaming FPS"] = new float[] { -5, -4.5f, -4, -3.5f, -3, -2, -1.5f, -1, -0.5f, 0, 0, 0, 0.5f, 1, 1.5f, 2, 2.5f, 3, 3.5f, 4.5f, 5, 5.5f, 6, 5.5f, 4.5f, 3, 2, 1, 0.5f, 0 },
         };
 
         public MainWindow()
@@ -45,15 +45,15 @@ namespace WinAudioEQ15
 
         private void BuildEqSliders()
         {
-            string[] labels = { "25", "40", "63", "100", "160", "250", "400", "630", "1k", "1.6k", "2.5k", "4k", "6.3k", "10k", "16k" };
-            for (int i = 0; i < 15; i++)
+            string[] labels = { "25", "31", "40", "50", "63", "80", "100", "125", "160", "200", "250", "315", "400", "500", "630", "800", "1k", "1.2k", "1.6k", "2k", "2.5k", "3.1k", "4k", "5k", "6.3k", "8k", "10k", "12k", "16k", "20k" };
+            for (int i = 0; i < 30; i++)
             {
                 int idx = i;
-                var panel = new DockPanel { Margin = new Thickness(2) };
+                var panel = new DockPanel { Margin = new Thickness(1) };
                 var lbl = new TextBlock
                 {
                     Text = labels[i],
-                    FontSize = 10,
+                    FontSize = 9,
                     Foreground = Brushes.LightSlateGray,
                     HorizontalAlignment = HorizontalAlignment.Center
                 };
@@ -145,7 +145,7 @@ namespace WinAudioEQ15
         private void SyncAllParamsToDsp()
         {
             if (_dsp == null) return;
-            for (int i = 0; i < 15; i++) _dsp.SetBandGain(i, (float)_eqSliders[i].Value);
+            for (int i = 0; i < 30; i++) _dsp.SetBandGain(i, (float)_eqSliders[i].Value);
             _dsp.SetEqBypass(ChkEqBypass.IsChecked == true);
             _dsp.SetTubeVst((float)SldTubeDrive.Value, (float)SldTubeMix.Value);
             _dsp.Limiter.Enabled = ChkLimiterEnabled.IsChecked == true;
@@ -173,13 +173,13 @@ namespace WinAudioEQ15
         {
             if (LstPresets.SelectedItem is string name && _presets.TryGetValue(name, out var bands))
             {
-                for (int i = 0; i < 15; i++) _eqSliders[i].Value = bands[i];
+                for (int i = 0; i < 30; i++) _eqSliders[i].Value = bands[i];
             }
         }
 
         private void BtnResetFlat_Click(object sender, RoutedEventArgs e)
         {
-            for (int i = 0; i < 15; i++) _eqSliders[i].Value = 0;
+            for (int i = 0; i < 30; i++) _eqSliders[i].Value = 0;
         }
 
         private void ChkEqBypass_Changed(object sender, RoutedEventArgs e)

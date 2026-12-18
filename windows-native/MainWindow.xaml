@@ -59,10 +59,10 @@
             <RowDefinition Height="Auto"/>
           </Grid.RowDefinitions>
           <DockPanel Grid.Row="0" Margin="0,0,0,12">
-            <TextBlock Text="Equalizer Grafis 15-Band (25 Hz – 16 kHz)" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center"/>
+            <TextBlock Text="Equalizer Grafis 30-Band (25 Hz – 20 kHz)" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center"/>
             <CheckBox x:Name="ChkEqBypass" Content="Bypass EQ" Foreground="#F59E0B" HorizontalAlignment="Right" Checked="ChkEqBypass_Changed" Unchecked="ChkEqBypass_Changed"/>
           </DockPanel>
-          <UniformGrid x:Name="EqGrid" Grid.Row="1" Columns="15" Margin="0,4,0,12"/>
+          <UniformGrid x:Name="EqGrid" Grid.Row="1" Columns="30" Margin="0,4,0,12"/>
           <Border Grid.Row="2" Background="#0B0E15" BorderBrush="#1C2230" BorderThickness="1" CornerRadius="4" Padding="12">
             <Grid>
               <Grid.ColumnDefinitions>

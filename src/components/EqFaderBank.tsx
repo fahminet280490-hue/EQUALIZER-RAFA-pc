@@ -30,10 +30,10 @@ export const EqFaderBank: React.FC<EqFaderBankProps> = ({
   };
 
   return (
-    <div className="rounded-md border border-[#1E2533] bg-[#0E121B] px-3 py-3">
-      <div className="flex items-stretch gap-1 sm:gap-1.5">
+    <div className="rounded-md border border-[#1E2533] bg-[#0E121B] px-2.5 py-2.5">
+      <div className="flex items-stretch gap-1 overflow-x-auto pb-1">
         {/* Left dB Scale Column */}
-        <div className="hidden sm:flex flex-col justify-between py-6 pr-1.5 text-right text-[10px] font-mono tabular-nums text-slate-500 select-none">
+        <div className="hidden sm:flex flex-col justify-between py-6 pr-1 text-right text-[9px] font-mono tabular-nums text-slate-500 select-none shrink-0">
           <span>+15</span>
           <span>+10</span>
           <span>+5</span>
@@ -43,8 +43,8 @@ export const EqFaderBank: React.FC<EqFaderBankProps> = ({
           <span>-15</span>
         </div>
 
-        {/* 15 Vertical Hardware Fader Channels */}
-        <div className="grid flex-1 grid-cols-15 gap-1">
+        {/* 30 Vertical Hardware Fader Channels (1/3 Octave ISO) */}
+        <div className="grid min-w-[660px] flex-1 grid-cols-[repeat(30,minmax(0,1fr))] gap-0.5">
           {EQ_FREQUENCY_LABELS.map((label, idx) => {
             const val = bands[idx] ?? 0;
             const isActive = activeBandIndex === idx;
@@ -60,26 +60,26 @@ export const EqFaderBank: React.FC<EqFaderBankProps> = ({
                 onMouseLeave={() => {
                   if (draggingIndexRef.current !== idx) onActiveBandChange(null);
                 }}
-                className={`flex flex-col items-center rounded py-1.5 transition-colors ${
+                className={`flex flex-col items-center rounded py-1 transition-colors ${
                   isActive ? 'bg-[#171D2B]' : 'bg-transparent'
                 }`}
               >
                 {/* Numeric dB Readout */}
                 <button
                   type="button"
-                  title="Klik ganda untuk reset ke 0.0 dB"
+                  title={`Band ${label} Hz — Klik ganda untuk reset ke 0.0 dB`}
                   onDoubleClick={() => onBandChange(idx, 0)}
-                  className={`mb-2 w-full text-center font-mono text-[10px] tabular-nums transition-colors ${
+                  className={`mb-1.5 w-full text-center font-mono text-[9px] tracking-tighter tabular-nums transition-colors ${
                     eqBypassed
                       ? 'text-slate-500'
                       : val > 0.05
                         ? 'text-amber-400'
                         : val < -0.05
                           ? 'text-cyan-400'
-                          : 'text-slate-400'
+                          : 'text-slate-500'
                   }`}
                 >
-                  {val > 0 ? `+${val.toFixed(1)}` : val.toFixed(1)}
+                  {val > 0 ? `+${val.toFixed(0)}` : val.toFixed(0)}
                 </button>
 
                 {/* Vertical Fader Rail */}
@@ -125,11 +125,10 @@ export const EqFaderBank: React.FC<EqFaderBankProps> = ({
                   className="relative h-36 w-full cursor-ns-resize touch-none flex justify-center focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-500 rounded"
                 >
                   {/* Center 0 dB hairline tick */}
-                  <div className="pointer-events-none absolute top-1/2 left-1.5 right-1.5 h-px bg-slate-600/60" />
+                  <div className="pointer-events-none absolute top-1/2 left-0.5 right-0.5 h-px bg-slate-600/60" />
 
                   {/* Groove Track */}
-                  <div className="relative h-full w-1.5 rounded-full bg-[#090B10] border border-[#1E2533] overflow-hidden">
-                    {/* Active Boost/Cut Bar from center */}
+                  <div className="relative h-full w-1 rounded-full bg-[#090B10] border border-[#1E2533] overflow-hidden">
                     <div
                       style={{ top: `${fillTop}%`, height: `${fillHeight}%` }}
                       className={`absolute left-0 right-0 ${
@@ -144,15 +143,15 @@ export const EqFaderBank: React.FC<EqFaderBankProps> = ({
 
                   {/* Machined Fader Cap */}
                   <div
-                    style={{ top: `calc(${pctFromTop}% - 7px)` }}
-                    className={`pointer-events-none absolute h-3.5 w-5 rounded-[2px] border shadow-sm transition-transform ${
+                    style={{ top: `calc(${pctFromTop}% - 6px)` }}
+                    className={`pointer-events-none absolute h-3 w-4 rounded-[2px] border shadow-sm transition-transform ${
                       isActive
                         ? 'border-amber-300 bg-[#2A3347] scale-105'
                         : 'border-[#333E54] bg-[#1E2533]'
                     }`}
                   >
                     <div
-                      className={`mx-auto mt-[5px] h-[2px] w-3 rounded-full ${
+                      className={`mx-auto mt-[4px] h-[2px] w-2.5 rounded-full ${
                         eqBypassed ? 'bg-slate-500' : val >= 0 ? 'bg-amber-400' : 'bg-cyan-400'
                       }`}
                     />
@@ -160,7 +159,11 @@ export const EqFaderBank: React.FC<EqFaderBankProps> = ({
                 </div>
 
                 {/* Frequency Label */}
-                <span className={`mt-2 font-mono text-[10px] tabular-nums ${isActive ? 'text-amber-400' : 'text-slate-400'}`}>
+                <span
+                  className={`mt-1.5 font-mono text-[8.5px] tracking-tighter tabular-nums ${
+                    isActive ? 'text-amber-400 font-semibold' : 'text-slate-400'
+                  }`}
+                >
                   {label}
                 </span>
               </div>

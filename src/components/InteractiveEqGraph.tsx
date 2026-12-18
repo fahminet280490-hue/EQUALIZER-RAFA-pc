@@ -14,8 +14,8 @@ interface InteractiveEqGraphProps {
   onBandChange: (index: number, gainDb: number) => void;
 }
 
-const MIN_FREQ = 20;
-const MAX_FREQ = 20000;
+const MIN_FREQ = 19;
+const MAX_FREQ = 24000;
 const MIN_DB = -18;
 const MAX_DB = 18;
 const BAND_CLAMP = 15;
@@ -188,7 +188,7 @@ export const InteractiveEqGraph: React.FC<InteractiveEqGraphProps> = ({
         ctx.fillText(db > 0 ? `+${db}` : `${db}`, PAD_LEFT - 8, y);
       }
 
-      // 3. Vertical frequency grid lines (15 ISO bands)
+      // 3. Vertical frequency grid lines (30 ISO 1/3-octave bands)
       ctx.textAlign = 'center';
       ctx.textBaseline = 'top';
       EQ_FREQUENCIES.forEach((freq, idx) => {
@@ -196,12 +196,15 @@ export const InteractiveEqGraph: React.FC<InteractiveEqGraphProps> = ({
         ctx.beginPath();
         ctx.moveTo(x, PAD_TOP);
         ctx.lineTo(x, PAD_TOP + plotH);
-        ctx.strokeStyle = activeIdx === idx ? 'rgba(245, 158, 11, 0.25)' : 'rgba(148, 163, 184, 0.08)';
+        ctx.strokeStyle = activeIdx === idx ? 'rgba(245, 158, 11, 0.28)' : 'rgba(148, 163, 184, 0.065)';
         ctx.lineWidth = 1;
         ctx.stroke();
 
-        ctx.fillStyle = activeIdx === idx ? '#F59E0B' : '#64748B';
-        ctx.fillText(EQ_FREQUENCY_LABELS[idx], x, PAD_TOP + plotH + 8);
+        // Display every 2nd label (plus 20k endpoint) so 30-band labels never collide
+        if (idx % 2 === 0 || idx === EQ_FREQUENCIES.length - 1 || activeIdx === idx) {
+          ctx.fillStyle = activeIdx === idx ? '#F59E0B' : '#64748B';
+          ctx.fillText(EQ_FREQUENCY_LABELS[idx], x, PAD_TOP + plotH + 8);
+        }
       });
 
       // Outer plot frame
@@ -298,7 +301,7 @@ export const InteractiveEqGraph: React.FC<InteractiveEqGraphProps> = ({
 
       ctx.restore(); // end plot clip
 
-      // 6. 15 Draggable Band Control Nodes
+      // 6. 30 Draggable Band Control Nodes
       EQ_FREQUENCIES.forEach((freq, idx) => {
         const gainDb = curBands[idx] ?? 0;
         const x = freqToX(freq, plotW);
@@ -311,24 +314,24 @@ export const InteractiveEqGraph: React.FC<InteractiveEqGraphProps> = ({
           ctx.moveTo(x, zeroY);
           ctx.lineTo(x, y);
           ctx.strokeStyle = bypassed ? 'rgba(100,116,139,0.35)' : 'rgba(245, 158, 11, 0.35)';
-          ctx.lineWidth = 1.5;
+          ctx.lineWidth = 1.25;
           ctx.stroke();
         }
 
         // Outer halo when active/hovered
         if (isActive) {
           ctx.beginPath();
-          ctx.arc(x, y, 9, 0, Math.PI * 2);
+          ctx.arc(x, y, 8, 0, Math.PI * 2);
           ctx.fillStyle = 'rgba(245, 158, 11, 0.22)';
           ctx.fill();
         }
 
         // Node circle
         ctx.beginPath();
-        ctx.arc(x, y, isActive ? 5.5 : 4.2, 0, Math.PI * 2);
+        ctx.arc(x, y, isActive ? 4.8 : 3.4, 0, Math.PI * 2);
         ctx.fillStyle = bypassed ? '#475569' : Math.abs(gainDb) > 0.05 || isActive ? '#F59E0B' : '#0F172A';
         ctx.fill();
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.35;
         ctx.strokeStyle = bypassed ? '#94A3B8' : isActive ? '#FEF3C7' : '#F59E0B';
         ctx.stroke();
       });

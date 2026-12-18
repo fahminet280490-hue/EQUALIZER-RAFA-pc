@@ -23,8 +23,8 @@ import {
   VstPluginInstance,
 } from './types/audio';
 
-const STORAGE_PRESETS_KEY = 'winaudio_eq15_custom_presets_v1';
-const STORAGE_STATE_KEY = 'winaudio_eq15_state_v1';
+const STORAGE_PRESETS_KEY = 'winaudio_eq30_custom_presets_v1';
+const STORAGE_STATE_KEY = 'winaudio_eq30_state_v1';
 const STORAGE_VST_KEY = 'winaudio_eq15_vst_rack_v1';
 
 interface DspSlotState {
@@ -53,12 +53,34 @@ const INITIAL_OUTPUT: OutputControlSettings = {
   selectedDeviceId: 'default',
 };
 
+function normalizeBandsTo30(rawBands: unknown): number[] {
+  if (!Array.isArray(rawBands)) return new Array(30).fill(0);
+  if (rawBands.length === 30) {
+    return rawBands.map((v) => Math.max(-15, Math.min(15, Number(v) || 0)));
+  }
+  if (rawBands.length === 15) {
+    // Smooth linear interpolation from 15-band to 30-band
+    const out: number[] = [];
+    for (let i = 0; i < 30; i++) {
+      const pos = (i / 29) * 14;
+      const lo = Math.floor(pos);
+      const hi = Math.min(14, lo + 1);
+      const frac = pos - lo;
+      const val = (Number(rawBands[lo]) || 0) * (1 - frac) + (Number(rawBands[hi]) || 0) * frac;
+      out.push(Math.round(Math.max(-15, Math.min(15, val)) * 10) / 10);
+    }
+    return out;
+  }
+  return new Array(30).fill(0);
+}
+
 function loadSavedCustomPresets(): EqPreset[] {
   try {
     const raw = localStorage.getItem(STORAGE_PRESETS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((p: EqPreset) => ({ ...p, bands: normalizeBandsTo30(p.bands) }));
   } catch {
     return [];
   }
@@ -68,7 +90,11 @@ function loadSavedState(): { slotA: DspSlotState; output: OutputControlSettings 
   try {
     const raw = localStorage.getItem(STORAGE_STATE_KEY);
     if (!raw) return null;
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    if (parsed?.slotA) {
+      parsed.slotA.bands = normalizeBandsTo30(parsed.slotA.bands);
+    }
+    return parsed;
   } catch {
     return null;
   }
@@ -337,12 +363,12 @@ export default function App() {
   const handleResetFlat = useCallback(() => {
     setCurrentSlot((prev) => ({
       ...prev,
-      bands: new Array(15).fill(0),
+      bands: new Array(30).fill(0),
       preampDb: 0,
-      qFactor: 1.4,
+      qFactor: 4.0,
       presetId: 'flat-reference',
     }));
-    showToast('EQ direset ke Flat (0.0 dB)');
+    showToast('EQ 30-band direset ke Flat (0.0 dB)');
   }, [setCurrentSlot, showToast]);
 
   const handleSourceAction = useCallback(
@@ -400,7 +426,7 @@ export default function App() {
 
   const handleExportJson = () => {
     const payload = {
-      name: activePreset?.name ?? 'Custom WinAudio EQ-15',
+      name: activePreset?.name ?? 'Custom WinAudio EQ-30',
       preampDb: currentSlot.preampDb,
       qFactor: currentSlot.qFactor,
       bands: currentSlot.bands,
@@ -411,27 +437,27 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `winaudio-eq15-${(activePreset?.name ?? 'custom').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.json`;
+    a.download = `winaudio-eq30-${(activePreset?.name ?? 'custom').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast('Preset JSON diekspor');
+    showToast('Preset JSON 30-band diekspor');
   };
 
   const handleImportJson = async (file: File) => {
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
-      if (!Array.isArray(parsed.bands) || parsed.bands.length !== 15) {
-        throw new Error('Format JSON harus memiliki 15 band EQ.');
+      if (!Array.isArray(parsed.bands) || (parsed.bands.length !== 30 && parsed.bands.length !== 15)) {
+        throw new Error('Format JSON harus memiliki 30 band EQ (atau 15 band untuk konversi otomatis).');
       }
       const imported: EqPreset = {
         id: `custom-${Date.now()}`,
         name: String(parsed.name || file.name.replace(/\.json$/i, '')),
         category: 'custom',
-        description: 'Preset hasil impor JSON',
+        description: 'Preset hasil impor JSON (30-Band)',
         preampDb: Number(parsed.preampDb ?? 0),
-        qFactor: Number(parsed.qFactor ?? 1.4),
-        bands: parsed.bands.map((v: number) => Math.max(-15, Math.min(15, Number(v) || 0))),
+        qFactor: Number(parsed.qFactor ?? 4.0),
+        bands: normalizeBandsTo30(parsed.bands),
         limiter: { ...DEFAULT_LIMITER, ...(parsed.limiter ?? {}) },
         stereoWidth: typeof parsed.stereoWidth === 'number' ? parsed.stereoWidth : 100,
         updatedAt: Date.now(),
@@ -571,8 +597,8 @@ export default function App() {
             <a href="#output-windows" className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0">
               Output Windows
             </a>
-            <a href="#equalizer-15" className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0">
-              Grafis EQ-15
+            <a href="#equalizer-30" className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0">
+              Grafis EQ-30
             </a>
             <a href="#vst-plugin" className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0">
               VST Plugin
@@ -643,15 +669,15 @@ export default function App() {
             </div>
           </div>
 
-          {/* CENTER STAGE: Interactive EQ-15 Graph + 15-Band Fader Bank + Audio Source */}
-          <div id="equalizer-15" className="space-y-4 min-w-0">
+          {/* CENTER STAGE: Interactive EQ-30 Graph + 30-Band Fader Bank + Audio Source */}
+          <div id="equalizer-30" className="space-y-4 min-w-0">
             <section className="rounded-md border border-[#1E2533] bg-[#11151E] p-4 space-y-3.5">
               {/* EQ Console Toolbar */}
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <SlidersHorizontal className="h-4 w-4 text-amber-400 shrink-0" />
                   <h1 className="text-sm font-semibold text-slate-100 truncate">
-                    Equalizer Grafis 15-Band (25 Hz – 16 kHz)
+                    Equalizer Grafis 30-Band (25 Hz – 20 kHz)
                   </h1>
                   <span className="hidden sm:inline text-xs text-slate-500 whitespace-nowrap">
                     {activePreset ? `· ${activePreset.name}` : '· Kurva Kustom'}
@@ -727,7 +753,7 @@ export default function App() {
                   <input
                     type="range"
                     min={0.7}
-                    max={4.5}
+                    max={6.5}
                     step={0.1}
                     value={currentSlot.qFactor}
                     onChange={(e) =>
@@ -738,8 +764,8 @@ export default function App() {
                   />
                   <button
                     type="button"
-                    onClick={() => setCurrentSlot((prev) => ({ ...prev, qFactor: 1.4 }))}
-                    title="Klik untuk reset Q ke 1.4"
+                    onClick={() => setCurrentSlot((prev) => ({ ...prev, qFactor: 4.0 }))}
+                    title="Klik untuk reset Q ke 4.0 (1/3 Oktav)"
                     className="w-12 text-right font-mono text-xs tabular-nums text-cyan-400 hover:text-cyan-300 shrink-0"
                   >
                     {currentSlot.qFactor.toFixed(1)}
